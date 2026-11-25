@@ -1,0 +1,34 @@
+import { Theme } from "theme.slint";
+
+export component ClockWindow inherits Window {
+    in property <string> time;
+    out property <length> clock-width: Theme.clock-width;
+    out property <length> clock-height: Theme.clock-height;
+    out property <length> desktop-inset: Theme.desktop-inset;
+
+    title: "NanoDeck";
+    no-frame: true;
+    background: Theme.transparent;
+    default-font-family: Theme.clock-font-family;
+    default-font-size: Theme.clock-font-size;
+
+    Text {
+        x: Theme.clock-shadow-offset;
+        y: Theme.clock-shadow-offset;
+        width: parent.width;
+        height: parent.height;
+        text: root.time;
+        color: Theme.clock-shadow;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.time;
+        color: Theme.clock-text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}

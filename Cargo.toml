@@ -1,0 +1,12 @@
+[package]
+name = "NanoDeck"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+
+[target.'cfg(windows)'.dependencies]
+slint = { version = "=1.18.1", default-features = false, features = ["compat-1-2", "renderer-software", "std"] }
+
+[profile.release]
+lto = "thin"
+strip = true
