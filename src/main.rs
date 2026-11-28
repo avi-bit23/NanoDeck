@@ -5,6 +5,8 @@ mod app;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
+mod layout;
+#[cfg(windows)]
 mod tray;
 #[cfg(windows)]
 mod win32;

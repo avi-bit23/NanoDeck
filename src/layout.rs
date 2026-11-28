@@ -1,0 +1,178 @@
+use std::ffi::OsString;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::{env, fs};
+
+use crate::win32::{Point, Rect};
+
+const MAX_CONFIG_BYTES: u64 = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub position: Point,
+    pub visible: bool,
+}
+
+impl Layout {
+    pub fn path() -> Option<PathBuf> {
+        let appdata = env::var_os("APPDATA").filter(|value| !value.is_empty())?;
+        Some(PathBuf::from(appdata).join("NanoDeck").join("config.toml"))
+    }
+
+    pub fn load(path: &Path) -> io::Result<Option<Self>> {
+        let file = match fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let mut bytes = Vec::new();
+        file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_CONFIG_BYTES {
+            return Ok(None);
+        }
+        Ok(std::str::from_utf8(&bytes).ok().and_then(Self::parse))
+    }
+
+    pub fn save(self, path: &Path) -> io::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut filename = OsString::from(path.as_os_str());
+        filename.push(format!(".{}.tmp", std::process::id()));
+        let temporary = PathBuf::from(filename);
+        let result = (|| {
+            let mut file = fs::File::create(&temporary)?;
+            file.write_all(self.to_toml().as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&temporary, path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        result
+    }
+
+    fn to_toml(self) -> String {
+        format!(
+            "x = {}\ny = {}\nvisible = {}\n",
+            self.position.x, self.position.y, self.visible
+        )
+    }
+
+    // Read the three scalar keys NanoDeck writes. A partial or invalid file
+    // falls back to the same layout as a missing file.
+    fn parse(input: &str) -> Option<Self> {
+        let mut x = None;
+        let mut y = None;
+        let mut visible = None;
+        for line in input.lines() {
+            let line = trim(line.split_once('#').map_or(line, |(text, _)| text));
+            if line.is_empty() {
+                continue;
+            }
+            let (key, value) = line.split_once('=')?;
+            let value = trim(value);
+            match trim(key) {
+                "x" if x.is_none() => x = Some(parse_coordinate(value)?),
+                "y" if y.is_none() => y = Some(parse_coordinate(value)?),
+                "visible" if visible.is_none() => visible = Some(value.parse().ok()?),
+                _ => return None,
+            }
+        }
+        Some(Self {
+            position: Point { x: x?, y: y? },
+            visible: visible?,
+        })
+    }
+}
+
+fn trim(value: &str) -> &str {
+    value.trim_matches([' ', '\t'])
+}
+
+fn parse_coordinate(value: &str) -> Option<i32> {
+    let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
+    if digits.len() > 1 && digits.starts_with('0') {
+        return None;
+    }
+    value.parse().ok()
+}
+
+pub fn clamp_position(position: Point, area: &Rect, width: i32, height: i32) -> Point {
+    Point {
+        x: position
+            .x
+            .clamp(area.left, area.right.saturating_sub(width).max(area.left)),
+        y: position
+            .y
+            .clamp(area.top, area.bottom.saturating_sub(height).max(area.top)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_and_round_trips_saved_layout() {
+        let layout = Layout {
+            position: Point { x: -1840, y: 72 },
+            visible: false,
+        };
+        assert_eq!(
+            Layout::parse("# clock\r\n y = +72\r\nvisible = false\r\nx = -1840 # left monitor\r\n"),
+            Some(layout)
+        );
+        assert_eq!(Layout::parse(&layout.to_toml()), Some(layout));
+    }
+
+    #[test]
+    fn rejects_corrupt_or_incomplete_layouts() {
+        for input in [
+            "",
+            "x = 2\ny = 3",
+            "x = 2\nx = 4\ny = 3\nvisible = true",
+            "x = 2147483648\ny = 3\nvisible = true",
+            "x = 02\ny = 3\nvisible = true",
+            "x = 2\ny = 3\nvisible = \"true\"",
+            "x = 2\ny = 3\nvisible = true\nbroken",
+        ] {
+            assert_eq!(Layout::parse(input), None, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn clamps_to_the_work_area_and_preserves_an_in_bounds_position() {
+        let area = Rect {
+            left: -1920,
+            top: -40,
+            right: 0,
+            bottom: 1040,
+        };
+        assert_eq!(
+            clamp_position(Point { x: 900, y: 2000 }, &area, 208, 56),
+            Point { x: -208, y: 984 }
+        );
+        assert_eq!(
+            clamp_position(Point { x: -4000, y: -100 }, &area, 208, 56),
+            Point { x: -1920, y: -40 }
+        );
+        let inside = Point { x: -800, y: 80 };
+        assert_eq!(clamp_position(inside, &area, 208, 56), inside);
+    }
+
+    #[test]
+    fn anchors_an_oversize_widget_to_the_work_area_origin() {
+        let area = Rect {
+            left: 20,
+            top: 30,
+            right: 120,
+            bottom: 60,
+        };
+        assert_eq!(
+            clamp_position(Point { x: 90, y: 55 }, &area, 208, 56),
+            Point { x: 20, y: 30 }
+        );
+    }
+}

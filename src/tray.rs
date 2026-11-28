@@ -35,13 +35,17 @@ const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 const TPM_RIGHTBUTTON: u32 = 0x0002;
 const TPM_NONOTIFY: u32 = 0x0080;
 const TPM_RETURNCMD: u32 = 0x0100;
+const MF_CHECKED: u32 = 0x0008;
 const MENU_TOGGLE: usize = 1;
 const MENU_QUIT: usize = 2;
+const MENU_EDIT: usize = 3;
+const MENU_RESET: usize = 4;
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
+    static EDITING: Cell<bool> = const { Cell::new(false) };
 }
 
 pub enum Event {
@@ -49,6 +53,9 @@ pub enum Event {
     Quit,
     Clock,
     ShellChanged,
+    ToggleEdit,
+    ResetLayout,
+    DragEnded,
 }
 
 pub struct Tray {
@@ -156,6 +163,10 @@ impl Tray {
     pub fn stop_clock(&self) {
         stop_clock(self.window);
     }
+
+    pub fn set_editing(&self, editing: bool) {
+        EDITING.set(editing);
+    }
 }
 
 impl Drop for Tray {
@@ -207,7 +218,7 @@ fn stop_clock(window: Hwnd) {
     unsafe { KillTimer(window, CLOCK_TIMER) };
 }
 
-fn queue_event(window: Hwnd, event: Event) {
+pub fn queue_event(window: Hwnd, event: Event) {
     EVENTS.with_borrow_mut(|events| events.push_back(event));
     // SAFETY: A pointer-free message wakes GetMessageW when the event was sent synchronously.
     unsafe { PostMessageW(window, WM_NULL, 0, 0) };
@@ -246,7 +257,10 @@ fn register_icon(window: Hwnd) -> io::Result<()> {
 
 fn show_menu(window: Hwnd) {
     let toggle = wide("Show/Hide");
+    let edit = wide("Edit Layout");
+    let reset = wide("Reset Layout");
     let quit = wide("Quit");
+    let edit_flags = if EDITING.get() { MF_CHECKED } else { 0 };
     // SAFETY: CreatePopupMenu takes no inputs and returns an owned menu handle or null.
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
@@ -256,6 +270,8 @@ fn show_menu(window: Hwnd) {
     // SAFETY: The menu is live and the item names are terminated UTF-16 strings.
     let populated = unsafe {
         AppendMenuW(menu, 0, MENU_TOGGLE, toggle.as_ptr()) != 0
+            && AppendMenuW(menu, edit_flags, MENU_EDIT, edit.as_ptr()) != 0
+            && AppendMenuW(menu, 0, MENU_RESET, reset.as_ptr()) != 0
             && AppendMenuW(menu, 0, MENU_QUIT, quit.as_ptr()) != 0
     };
     let selected = match (populated, menu_position(window)) {
@@ -281,6 +297,8 @@ fn show_menu(window: Hwnd) {
     unsafe { DestroyMenu(menu) };
     let event = match selected {
         MENU_TOGGLE => Some(Event::Toggle),
+        MENU_EDIT => Some(Event::ToggleEdit),
+        MENU_RESET => Some(Event::ResetLayout),
         MENU_QUIT => Some(Event::Quit),
         _ => None,
     };

@@ -1,4 +1,4 @@
-use std::{error::Error, rc::Rc};
+use std::{error::Error, path::Path, rc::Rc};
 
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
@@ -7,8 +7,9 @@ use slint::platform::{Platform, WindowAdapter};
 use slint::{ComponentHandle, PhysicalSize, PlatformError, platform};
 
 use crate::desktop::DesktopClock;
+use crate::layout::Layout;
 use crate::tray::{Event, Tray};
-use crate::win32::LocalTime;
+use crate::win32::{LocalTime, Point};
 
 slint::slint! { export { ClockWindow } from "../ui/clock.slint"; }
 
@@ -58,12 +59,12 @@ impl Clock {
         }
     }
 
-    fn create_desktop_window(&self) -> std::io::Result<DesktopClock> {
-        DesktopClock::new(
-            self.size.width,
-            self.size.height,
-            self.component.get_desktop_inset() as i32,
-        )
+    fn create_desktop_window(&self, saved: Option<Point>) -> std::io::Result<DesktopClock> {
+        DesktopClock::new(self.size.width, self.size.height, self.inset(), saved)
+    }
+
+    fn inset(&self) -> i32 {
+        self.component.get_desktop_inset() as i32
     }
 
     fn draw(&mut self, target: &mut [[u8; 4]]) -> bool {
@@ -79,10 +80,15 @@ impl Clock {
     fn update(&mut self, desktop: &mut DesktopClock, tray: &Tray) -> std::io::Result<()> {
         let time = LocalTime::now();
         self.set_time(&time);
+        self.present(desktop)?;
+        tray.schedule_clock(1000 - u32::from(time.millis))
+    }
+
+    fn present(&mut self, desktop: &mut DesktopClock) -> std::io::Result<()> {
         if self.draw(desktop.pixels()) {
             desktop.present()?;
         }
-        tray.schedule_clock(1000 - u32::from(time.millis))
+        Ok(())
     }
 
     fn show(&mut self, desktop: &mut DesktopClock, tray: &Tray) -> std::io::Result<()> {
@@ -92,30 +98,84 @@ impl Clock {
     }
 }
 
+fn save_layout(path: Option<&Path>, layout: Layout) {
+    if let Some(path) = path
+        && let Err(error) = layout.save(path)
+    {
+        eprintln!("NanoDeck: could not save {}: {error}", path.display());
+    }
+}
+
 pub fn run() -> Result<(), Box<dyn Error>> {
+    let path = Layout::path();
+    let path = path.as_deref();
+    let loaded = path.map(Layout::load).transpose();
+    let saved = match &loaded {
+        Ok(saved) => saved.flatten(),
+        Err(error) => {
+            eprintln!("NanoDeck: could not read the layout: {error}");
+            None
+        }
+    };
     let tray = Tray::new()?;
     let mut clock = Clock::new()?;
-    let mut desktop = clock.create_desktop_window()?;
-    clock.show(&mut desktop, &tray)?;
-    let mut visible = true;
+    let mut desktop = clock.create_desktop_window(saved.map(|layout| layout.position))?;
+    let mut layout = Layout {
+        position: desktop.position()?,
+        visible: saved.is_none_or(|layout| layout.visible),
+    };
+    if layout.visible {
+        clock.show(&mut desktop, &tray)?;
+    }
+    if loaded.is_ok() && Some(layout) != saved {
+        save_layout(path, layout);
+    }
+    let mut editing = false;
 
     loop {
         match tray.next_event()? {
             Event::Quit => return Ok(()),
-            Event::Toggle if visible => {
-                desktop.hide()?;
-                tray.stop_clock();
-                visible = false;
-            }
             Event::Toggle => {
-                clock.show(&mut desktop, &tray)?;
-                visible = true;
-            }
-            Event::Clock if visible => clock.update(&mut desktop, &tray)?,
-            Event::ShellChanged => {
-                desktop = clock.create_desktop_window()?;
-                if visible {
+                if layout.visible {
+                    desktop.hide()?;
+                    tray.stop_clock();
+                } else {
                     clock.show(&mut desktop, &tray)?;
+                }
+                layout.visible = !layout.visible;
+                save_layout(path, layout);
+            }
+            Event::ToggleEdit => {
+                editing = !editing;
+                desktop.set_editing(editing)?;
+                tray.set_editing(editing);
+                clock.component.set_editing(editing);
+                if layout.visible {
+                    clock.present(&mut desktop)?;
+                }
+            }
+            Event::ResetLayout => {
+                layout.position = desktop.place(None, clock.inset())?;
+                save_layout(path, layout);
+            }
+            Event::DragEnded => {
+                let position = desktop.place(Some(desktop.position()?), clock.inset())?;
+                if position != layout.position {
+                    layout.position = position;
+                    save_layout(path, layout);
+                }
+            }
+            Event::Clock if layout.visible => clock.update(&mut desktop, &tray)?,
+            Event::ShellChanged => {
+                desktop = clock.create_desktop_window(Some(layout.position))?;
+                desktop.set_editing(editing)?;
+                if layout.visible {
+                    clock.show(&mut desktop, &tray)?;
+                }
+                let position = desktop.position()?;
+                if position != layout.position {
+                    layout.position = position;
+                    save_layout(path, layout);
                 }
             }
             Event::Clock => {}
@@ -150,5 +210,13 @@ mod tests {
         clock.set_time(&time);
         assert!(clock.draw(&mut frame));
         assert_ne!(frame, previous_frame);
+
+        clock.component.set_editing(true);
+        assert!(clock.draw(&mut frame));
+        assert!(frame[0][3] > frame[8][3]);
+        assert!(frame[8][3] > 0);
+        clock.component.set_editing(false);
+        assert!(clock.draw(&mut frame));
+        assert_eq!(frame[0], [0; 4]);
     }
 }

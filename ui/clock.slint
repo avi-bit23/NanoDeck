@@ -2,13 +2,14 @@ import { Theme } from "theme.slint";
 
 export component ClockWindow inherits Window {
     in property <string> time;
+    in property <bool> editing;
     out property <length> clock-width: Theme.clock-width;
     out property <length> clock-height: Theme.clock-height;
     out property <length> desktop-inset: Theme.desktop-inset;
 
     title: "NanoDeck";
     no-frame: true;
-    background: Theme.transparent;
+    background: root.editing ? Theme.edit-fill : Theme.transparent;
     default-font-family: Theme.clock-font-family;
     default-font-size: Theme.clock-font-size;
 
@@ -30,5 +31,26 @@ export component ClockWindow inherits Window {
         color: Theme.clock-text;
         horizontal-alignment: center;
         vertical-alignment: center;
+    }
+
+    if root.editing: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        for dash in ceil((self.width - Theme.edit-dash-length) / Theme.edit-dash-step): Rectangle {
+            x: dash * Theme.edit-dash-step;
+            y: 0px;
+            width: Theme.edit-dash-length;
+            height: parent.height;
+            Rectangle { y: 0px; width: parent.width; height: Theme.edit-stroke-width; background: Theme.edit-border; }
+            Rectangle { y: parent.height - self.height; width: parent.width; height: Theme.edit-stroke-width; background: Theme.edit-border; }
+        }
+        for dash in ceil((self.height - Theme.edit-dash-length) / Theme.edit-dash-step): Rectangle {
+            x: 0px;
+            y: dash * Theme.edit-dash-step;
+            width: parent.width;
+            height: Theme.edit-dash-length;
+            Rectangle { x: 0px; width: Theme.edit-stroke-width; height: parent.height; background: Theme.edit-border; }
+            Rectangle { x: parent.width - self.width; width: Theme.edit-stroke-width; height: parent.height; background: Theme.edit-border; }
+        }
     }
 }

@@ -3,12 +3,14 @@ use std::{ffi::c_void, io, ptr};
 pub type Hwnd = *mut c_void;
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Point {
     pub x: i32,
     pub y: i32,
 }
 
 #[repr(C)]
+#[derive(Default)]
 pub struct Rect {
     pub left: i32,
     pub top: i32,
