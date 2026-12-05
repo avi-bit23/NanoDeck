@@ -283,22 +283,32 @@ impl Widgets {
         telemetry: &TelemetryWidget,
         media: &MediaWidget,
     ) -> std::io::Result<[Point; 4]> {
+        Ok(self
+            .default_widget_rectangles(primary_work_area()?, telemetry, media)
+            .map(|rect| Point {
+                x: rect.left,
+                y: rect.top,
+            }))
+    }
+
+    fn default_widget_rectangles(
+        &self,
+        area: Rect,
+        telemetry: &TelemetryWidget,
+        media: &MediaWidget,
+    ) -> [Rect; 4] {
         let sizes = [
             self.surface.dimensions(),
             self.timer_surface.dimensions(),
             telemetry.card_size(),
             media.card_size(),
         ];
-        Ok(default_rectangles(
-            primary_work_area()?,
+        default_rectangles(
+            area,
             sizes,
             self.component.get_desktop_inset() as i32,
             self.component.get_widget_gap() as i32,
         )
-        .map(|rect| Point {
-            x: rect.left,
-            y: rect.top,
-        }))
     }
 
     fn update(
@@ -612,6 +622,71 @@ mod tests {
     use slint::Model;
     use std::time::Duration;
 
+    #[test]
+    fn defaults_fit_real_widget_windows_with_seconds_enabled() {
+        let platform = WidgetPlatform::install(None).unwrap();
+        let widgets = Widgets::new(&platform).unwrap();
+        let telemetry = TelemetryWidget::new(&platform).unwrap();
+        let media = MediaWidget::new(&platform).unwrap();
+        widgets.component.set_show_seconds(true);
+
+        let sizes = [
+            widgets.surface.dimensions(),
+            widgets.timer_surface.dimensions(),
+            telemetry.card_size(),
+            media.card_size(),
+        ];
+        assert!(sizes[1..].iter().all(|&(width, _)| width == 340));
+        let stack_height = sizes.iter().map(|size| size.1).sum::<i32>() + 3 * 12 + 2 * 24;
+        for height in [stack_height, stack_height - 1, 500] {
+            let area = Rect {
+                left: -100,
+                top: 10,
+                right: 700,
+                bottom: 10 + height,
+            };
+            let rects = widgets.default_widget_rectangles(area, &telemetry, &media);
+            for (index, rect) in rects.iter().enumerate() {
+                assert_eq!(
+                    (rect.right - rect.left, rect.bottom - rect.top),
+                    sizes[index]
+                );
+                assert!(rect.left >= area.left + 24 && rect.top >= area.top + 24);
+                assert!(rect.right <= area.right - 24 && rect.bottom <= area.bottom - 24);
+                if height == stack_height {
+                    assert_eq!(rect.right, area.right - 24);
+                    if index > 0 {
+                        assert_eq!(rect.left, rects[1].left);
+                    }
+                }
+                if index == 0 {
+                    assert_eq!((rect.right, rect.top), (area.right - 24, area.top + 24));
+                } else {
+                    let previous = rects[index - 1];
+                    if rect.right == previous.right {
+                        assert_eq!(rect.top, previous.bottom + 12);
+                    } else {
+                        assert_eq!(rect.top, area.top + 24);
+                        let column_left = rects[..index]
+                            .iter()
+                            .filter(|other| other.right == previous.right)
+                            .map(|other| other.left)
+                            .min()
+                            .unwrap();
+                        assert_eq!(rect.right, column_left - 12);
+                    }
+                }
+                for other in &rects[..index] {
+                    assert!(
+                        rect.left >= other.right
+                            || rect.right <= other.left
+                            || rect.top >= other.bottom
+                            || rect.bottom <= other.top
+                    );
+                }
+            }
+        }
+    }
     #[test]
     fn renders_cards_and_only_repaints_for_visible_changes() {
         let platform = WidgetPlatform::install(None).unwrap();

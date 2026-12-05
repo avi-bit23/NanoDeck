@@ -276,9 +276,10 @@ pub fn default_rectangles<const N: usize>(
 ) -> [Rect; N] {
     let mut right = area.right - inset;
     let mut top = area.top + inset;
+    let bottom = area.bottom - inset;
     let mut column_width = 0;
     sizes.map(|(width, height)| {
-        if column_width > 0 && top + height > area.bottom {
+        if column_width > 0 && top + height > bottom {
             right -= column_width + gap;
             top = area.top + inset;
             column_width = 0;
@@ -321,50 +322,6 @@ pub fn clamp_position(position: Point, area: &Rect, width: i32, height: i32) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn default_widget_rectangles_are_right_aligned_and_never_intersect() {
-        for bottom in [700, 1050] {
-            let area = Rect {
-                left: -100,
-                top: 10,
-                right: 1200,
-                bottom,
-            };
-            for telemetry_height in [126, 162] {
-                let sizes = [(336, 192), (248, 142), (248, telemetry_height), (248, 118)];
-                let rects = default_rectangles(area, sizes, 24, 12);
-                for (index, rect) in rects.iter().enumerate() {
-                    assert_eq!(rect.right, area.right - 24);
-                    assert_eq!(rect.bottom - rect.top, sizes[index].1);
-                    if index > 0 {
-                        assert_eq!(rect.top - rects[index - 1].bottom, 12);
-                    }
-                    for other in &rects[..index] {
-                        assert!(
-                            rect.left >= other.right
-                                || rect.right <= other.left
-                                || rect.top >= other.bottom
-                                || rect.bottom <= other.top
-                        );
-                    }
-                }
-            }
-        }
-
-        let area = Rect {
-            left: 0,
-            top: 0,
-            right: 800,
-            bottom: 500,
-        };
-        let sizes = [(336, 192), (248, 142), (248, 162), (248, 118)];
-        let [clock, pomodoro, telemetry, media] = default_rectangles(area, sizes, 24, 12);
-        assert_eq!(clock.left - telemetry.right, 12);
-        assert_eq!(telemetry.top, clock.top);
-        assert_eq!(pomodoro.top - clock.bottom, 12);
-        assert_eq!(media.top - telemetry.bottom, 12);
-    }
 
     #[test]
     fn parses_and_round_trips_saved_layout() {

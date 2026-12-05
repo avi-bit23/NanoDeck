@@ -9,6 +9,7 @@ use crate::tray::{Event, queue_event};
 use crate::win32::{Hwnd, Point, Rect, error, instance};
 
 const SPI_GETWORKAREA: u32 = 0x0030;
+const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: Handle = -4_isize as Handle;
 const WS_POPUP: u32 = 0x8000_0000;
 const WS_EX_LAYERED: u32 = 0x0008_0000;
 const WS_EX_TOPMOST: i32 = 0x0000_0008;
@@ -218,7 +219,8 @@ impl DesktopWidget {
         }
         let application = instance()?;
 
-        let _dpi = DpiContext::for_window(desktop)?;
+        // Use the same physical pixels for placement and the layered bitmap.
+        let _dpi = DpiContext::enter(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
         let position = match saved {
             Some(saved) => layout_position(saved, &size)?,
             None => default,
@@ -524,7 +526,11 @@ impl DpiContext {
         if context.is_null() {
             return Err(error("GetWindowDpiAwarenessContext"));
         }
-        // SAFETY: Apply the context returned by User32 on the current thread.
+        Self::enter(context)
+    }
+
+    fn enter(context: Handle) -> io::Result<Self> {
+        // SAFETY: Apply a valid User32 DPI context on the current thread.
         let previous = unsafe { SetThreadDpiAwarenessContext(context) };
         if previous.is_null() {
             return Err(error("SetThreadDpiAwarenessContext"));
@@ -568,28 +574,16 @@ fn layout_position(position: Point, size: &Size) -> io::Result<Point> {
     }
     Ok(clamp_position(
         position,
-        &work_area()?,
+        &primary_work_area()?,
         size.width,
         size.height,
     ))
 }
 
 pub fn primary_work_area() -> io::Result<Rect> {
-    // SAFETY: GetShellWindow takes no arguments and returns a borrowed shell HWND.
-    let desktop = unsafe { GetShellWindow() };
-    if desktop.is_null() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "Windows Explorer desktop is unavailable",
-        ));
-    }
-    let _dpi = DpiContext::for_window(desktop)?;
-    work_area()
-}
-
-fn work_area() -> io::Result<Rect> {
+    let _dpi = DpiContext::enter(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
     let mut area = Rect::default();
-    // SAFETY: SPI_GETWORKAREA writes a RECT, which this pointer provides.
+    // SAFETY: SPI_GETWORKAREA writes a physical-pixel RECT into this writable pointer.
     if unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut Rect).cast(), 0) } == 0
     {
         return Err(error("SystemParametersInfoW(SPI_GETWORKAREA)"));
