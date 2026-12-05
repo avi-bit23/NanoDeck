@@ -5,6 +5,8 @@ export global Theme {
     out property <color> elevated-pill: #14121F;
     out property <color> primary-text: #F7F5FF;
     out property <color> muted-text: #8E8B9E;
+    out property <color> clock-digit-color: primary-text;
+    out property <color> clock-date-color: #DAD8E6;
     out property <color> accent-violet: #5424D6;
     out property <color> alert-orange: #FF4F00;
     out property <color> edit-fill: #00000020;
@@ -15,7 +17,15 @@ export global Theme {
     out property <length> card-padding: 16px;
     out property <length> card-width: 248px;
     out property <length> card-gap: 8px;
-    out property <length> clock-height: 104px;
+    out property <length> widget-gap: 12px;
+    out property <length> clock-height: 192px;
+    out property <length> clock-digit-top: 22px;
+    out property <length> clock-digit-width: 78px;
+    out property <length> clock-colon-width: 24px;
+    out property <length> clock-dot-size: 22px;
+    out property <length> clock-first-dot-top: 65px;
+    out property <length> clock-dot-spacing: 66px;
+    out property <length> clock-date-font-size: 13px;
     out property <length> pomodoro-height: 142px;
     out property <length> telemetry-heading-height: 22px;
     out property <length> telemetry-row-height: 28px;
@@ -24,7 +34,7 @@ export global Theme {
     out property <length> media-title-font-size: 16px;
     out property <length> media-icon-size: 18px;
     out property <length> media-button-width: (card-width - 2 * card-padding - 2 * card-gap) / 3;
-    out property <length> clock-font-size: 44px;
+    out property <length> clock-font-size: 216px;
     out property <length> timer-font-size: 36px;
     out property <length> label-font-size: 14px;
     out property <length> pill-width: 36px;
@@ -37,5 +47,6 @@ export global Theme {
     out property <length> edit-dash-length: 7px;
     out property <length> edit-dash-step: 12px;
     out property <string> digits-font-family: "Consolas";
+    out property <string> clock-font-family: "Bebas Neue";
     out property <string> label-font-family: "Segoe UI";
 }

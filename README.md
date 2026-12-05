@@ -1,6 +1,6 @@
 # NanoDeck
 
-NanoDeck puts a local clock, a 25-minute Pomodoro timer, System Telemetry, and Now Playing on the Windows desktop. The cards start in the upper-right corner and use Slint's software renderer.
+NanoDeck puts a local clock, a 25-minute Pomodoro timer, System Telemetry, and Now Playing on the Windows desktop. The widgets start in the upper-right corner and use Slint's software renderer.
 
 ## Run
 
@@ -14,22 +14,35 @@ You can also run a previously built release directly with `.\target\release\Nano
 
 ## Widgets and layout
 
-- The clock defaults to 24-hour time with a day and date stamp. In the **NanoDeck** tray menu, toggle **12-hour clock** to add AM/PM and **Show seconds** to reveal the seconds pill.
+- The clock defaults to 24-hour time with the weekday and day of the month centered above it. In the **NanoDeck** tray menu, toggle **12-hour clock** to add AM/PM and **Show seconds** to reveal the seconds pill, which starts hidden. The clock embeds one font weight, Bebas Neue Regular, under the [SIL Open Font License 1.1](assets/fonts/OFL.txt).
 - Click **Start** to begin a 25-minute session, **Pause** to hold it, and **Start** to resume it. **Reset** returns to 25:00. A finished session shows 00:00 until you start again or reset.
 - **System Telemetry** shows CPU load, RAM used and total in GB, and battery charge when Windows reports it. CPU and RAM turn orange above 85% utilization. Battery turns orange when Windows reports low or critical charge. The CPU value appears after the first two-second sampling interval.
 - **Show/Hide** controls the clock and Pomodoro together. A running Pomodoro keeps counting while hidden. **Show System Telemetry** and **Hide System Telemetry** control telemetry independently. Hiding it stops telemetry polling.
 - **Now Playing** follows the current Windows media session. It shows the track title and artist with Previous, Play/Pause, and Next controls. Windows determines which commands the media app supports. **Show Now Playing** and **Hide Now Playing** control the card independently. Hiding it disconnects its media subscriptions.
-- In **Edit Layout**, drag Now Playing, telemetry, or the clock and Pomodoro pair. Each position saves when you release the mouse. Turn off **Edit Layout** to enable the buttons and pass other clicks through to the desktop. **Reset Layout** restores the default positions on the primary monitor.
+- In **Edit Layout**, drag any widget independently. NanoDeck saves its position when you release the mouse. Turn off **Edit Layout** to enable the buttons and pass other clicks through to the desktop, including clicks on the clock digits. **Reset Layout** restores the upper-right stack on the primary monitor with 12 px between widgets. Short work areas can continue the stack in a column to the left.
 
-NanoDeck stores desktop coordinates and visibility in `%APPDATA%\NanoDeck\config.toml`. The clock and Pomodoro use `x`, `y`, and `visible`. System Telemetry uses `telemetry_x`, `telemetry_y`, and `telemetry_visible`. Now Playing uses `media_x`, `media_y`, and `media_visible`. The same file stores `clock_12h` and `show_seconds`. Older configs use defaults for any missing preferences. A missing or invalid file restores the defaults. On startup, an off-screen position is clamped to the nearest monitor's work area.
+NanoDeck stores its settings in `%APPDATA%\NanoDeck\config.toml`. The clock uses `x` and `y`, and Pomodoro uses `pomodoro_x` and `pomodoro_y`. They share `visible`. System Telemetry uses `telemetry_x`, `telemetry_y`, and `telemetry_visible`. Now Playing uses `media_x`, `media_y`, and `media_visible`. The same file stores `clock_12h` and `show_seconds`. Missing coordinate pairs use the default positions. On startup, NanoDeck clamps off-screen saved positions to the nearest monitor's work area.
+
+To customize the clock, quit NanoDeck, edit `config.toml`, and reopen it. Set `clock_digit_color` and `clock_date_color` to quoted six-digit RGB hex values in `#RRGGBB` format. Omit either key to use the light theme color. Add a single-line tagline with `clock_tagline = "Make it count"`. Omit it or use an empty string to show just the weekday and day.
 
 Telemetry refreshes CPU usage and physical RAM only. On Windows, `sysinfo` reserves an empty process map at startup. NanoDeck never enumerates processes or fills that map.
 
 ## Windows checks
 
 - Cover the cards with a normal app window. Press **Win+D** to expose the cards, then press it again to restore the covering window.
-- With the cards exposed, click **Start** or **Reset** and try the Now Playing controls with an active media session. Check that telemetry and the card areas outside the buttons pass clicks through to the desktop. In **Edit Layout**, drag telemetry and Now Playing independently of the clock and Pomodoro pair.
+- With the cards exposed, click **Start** or **Reset** and try the Now Playing controls with an active media session. Check that the clock digits, telemetry, and the card areas outside the buttons pass clicks through to the desktop. In **Edit Layout**, drag the clock and each card independently. Use **Reset Layout** to check the gaps between the cards.
 - Check the taskbar and **Alt+Tab** with the cards visible and hidden. Toggle each widget and change clock options, then quit and reopen NanoDeck to verify the saved settings.
+
+## Clock restyle performance
+
+The Windows release build used Slint's software renderer and Rust 1.100.1 on `x86_64-pc-windows-msvc`. All four widgets were visible, the seconds pill was hidden, Pomodoro was ready at 25:00, and Now Playing had a media session.
+
+| Metric | Measured | Budget |
+| --- | ---: | ---: |
+| Idle CPU over 63.633 seconds | 0.246% of one logical CPU | < 0.5% |
+| Peak private working set | 8.163 MB (8,163,328 bytes) | < 40 MB |
+
+Process CPU time increased by 0.15625 seconds. Peak private working set is the highest of 61 one-second samples from Windows' **Working Set - Private** process counter.
 
 ## Milestone 4 performance
 

@@ -111,7 +111,7 @@ impl Telemetry {
     }
 }
 
-fn read_battery() -> Option<Level> {
+pub(crate) fn read_battery() -> Option<Level> {
     let mut status = SYSTEM_POWER_STATUS::default();
     // SAFETY: `status` is writable storage for the SYSTEM_POWER_STATUS output.
     unsafe { GetSystemPowerStatus(&mut status) }.ok()?;

@@ -55,18 +55,19 @@ impl MediaWidget {
         })
     }
 
-    pub fn inset(&self) -> Point {
-        Point {
-            x: self.component.get_desktop_inset() as i32,
-            y: self.component.get_default_top_inset() as i32,
-        }
+    pub fn card_size(&self) -> (i32, i32) {
+        self.surface.dimensions()
     }
 
-    pub fn create_desktop_window(&self, saved: Option<Point>) -> io::Result<DesktopWidget> {
+    pub fn create_desktop_window(
+        &self,
+        default: Point,
+        saved: Option<Point>,
+    ) -> io::Result<DesktopWidget> {
         let mut desktop = DesktopWidget::new(
             self.surface.size.width,
             self.surface.size.height,
-            self.inset(),
+            default,
             saved,
             &self.buttons(),
         )?;

@@ -193,7 +193,7 @@ impl DesktopWidget {
     pub fn new(
         width: u32,
         height: u32,
-        inset: Point,
+        default: Point,
         saved: Option<Point>,
         buttons: &[Rect],
     ) -> io::Result<Self> {
@@ -219,7 +219,10 @@ impl DesktopWidget {
         let application = instance()?;
 
         let _dpi = DpiContext::for_window(desktop)?;
-        let position = layout_position(saved, &size, inset)?;
+        let position = match saved {
+            Some(saved) => layout_position(saved, &size)?,
+            None => default,
+        };
         let window =
             create_widget_window(desktop, application, &size, position, true, widget_proc)?;
         let mut widget = Self {
@@ -284,9 +287,13 @@ impl DesktopWidget {
         window_position(self.window)
     }
 
-    pub fn place(&self, saved: Option<Point>, inset: Point) -> io::Result<Point> {
+    pub fn place(&self, saved: Point) -> io::Result<Point> {
         let _dpi = DpiContext::for_window(self.window)?;
-        let position = layout_position(saved, &self.size, inset)?;
+        self.move_to(layout_position(saved, &self.size)?)
+    }
+
+    pub fn move_to(&self, position: Point) -> io::Result<Point> {
+        let _dpi = DpiContext::for_window(self.window)?;
         if window_position(self.window)? != position {
             move_window(self.window, position)?;
         }
@@ -296,6 +303,20 @@ impl DesktopWidget {
             move_window(buttons.window, position)?;
         }
         Ok(position)
+    }
+
+    pub fn resize_height(&mut self, height: u32) -> io::Result<()> {
+        debug_assert!(self.buttons.is_none());
+        let height = height as i32;
+        if height != self.size.height {
+            let size = Size {
+                width: self.size.width,
+                height,
+            };
+            self.bitmap = Bitmap::new(&size, size.width as usize * height as usize)?;
+            self.size = size;
+        }
+        Ok(())
     }
 
     pub fn set_editing(&self, editing: bool) -> io::Result<()> {
@@ -515,49 +536,61 @@ impl Drop for DpiContext {
     }
 }
 
-fn layout_position(saved: Option<Point>, size: &Size, inset: Point) -> io::Result<Point> {
-    if let Some(position) = saved {
-        let bounds = Rect {
-            left: position.x,
-            top: position.y,
-            right: position.x.saturating_add(size.width),
-            bottom: position.y.saturating_add(size.height),
-        };
-        let mut info = MonitorInfo {
-            size: size_of::<MonitorInfo>() as u32,
-            monitor: Rect::default(),
-            work: Rect::default(),
-            flags: 0,
-        };
-        // SAFETY: The RECT is readable, and the sized MONITORINFO is writable for User32.
-        let found = unsafe {
-            let monitor = MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST);
-            !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0
-        };
-        if found {
-            return Ok(clamp_position(
-                position,
-                &info.work,
-                size.width,
-                size.height,
-            ));
-        }
+fn layout_position(position: Point, size: &Size) -> io::Result<Point> {
+    let bounds = Rect {
+        left: position.x,
+        top: position.y,
+        right: position.x.saturating_add(size.width),
+        bottom: position.y.saturating_add(size.height),
+    };
+    let mut info = MonitorInfo {
+        size: size_of::<MonitorInfo>() as u32,
+        monitor: Rect::default(),
+        work: Rect::default(),
+        flags: 0,
+    };
+    // SAFETY: The RECT is readable, and the sized MONITORINFO is writable for User32.
+    let found = unsafe {
+        let monitor = MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST);
+        !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0
+    };
+    if found {
+        return Ok(clamp_position(
+            position,
+            &info.work,
+            size.width,
+            size.height,
+        ));
     }
+    Ok(clamp_position(
+        position,
+        &work_area()?,
+        size.width,
+        size.height,
+    ))
+}
 
+pub fn primary_work_area() -> io::Result<Rect> {
+    // SAFETY: GetShellWindow takes no arguments and returns a borrowed shell HWND.
+    let desktop = unsafe { GetShellWindow() };
+    if desktop.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Windows Explorer desktop is unavailable",
+        ));
+    }
+    let _dpi = DpiContext::for_window(desktop)?;
+    work_area()
+}
+
+fn work_area() -> io::Result<Rect> {
     let mut area = Rect::default();
     // SAFETY: SPI_GETWORKAREA writes a RECT, which this pointer provides.
     if unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut Rect).cast(), 0) } == 0
     {
         return Err(error("SystemParametersInfoW(SPI_GETWORKAREA)"));
     }
-    let position = saved.unwrap_or(Point {
-        x: area
-            .right
-            .saturating_sub(size.width)
-            .saturating_sub(inset.x),
-        y: area.top.saturating_add(inset.y),
-    });
-    Ok(clamp_position(position, &area, size.width, size.height))
+    Ok(area)
 }
 
 fn create_widget_window(

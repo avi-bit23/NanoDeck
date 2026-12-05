@@ -1,5 +1,6 @@
+import "../assets/fonts/BebasNeue-Regular.ttf";
 import { Theme } from "theme.slint";
-import { Card, Digits, LayoutOutline } from "card.slint";
+import { Digits, LayoutOutline } from "card.slint";
 
 component Pill inherits Rectangle {
     in property <string> label;
@@ -14,120 +15,80 @@ component Pill inherits Rectangle {
     }
 }
 
-// The native layered window receives clicks in these two button bounds.
-component TimerButton inherits Rectangle {
-    in property <string> label;
-    in property <color> fill;
-    width: Theme.button-width;
-    height: Theme.button-height;
-    background: root.fill;
-    border-radius: Theme.button-radius;
-
-    Text {
-        text: root.label;
-        color: Theme.primary-text;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-}
-
 export component ClockWindow inherits Window {
-    in property <string> time;
+    in property <[string]> digits;
     in property <string> date-stamp;
+    in property <string> tagline;
+    in property <color> digit-color: Theme.clock-digit-color;
+    in property <color> date-color: Theme.clock-date-color;
     in property <string> period-label;
     in property <string> seconds;
     in property <bool> show-seconds;
-    in property <string> countdown;
-    in property <bool> running;
-    in property <bool> finished;
     in property <bool> editing;
 
-    out property <length> widget-width: Theme.card-width;
-    out property <length> widget-height: Theme.clock-height + Theme.card-gap + Theme.pomodoro-height;
+    out property <length> widget-width: 4 * Theme.clock-digit-width + Theme.clock-colon-width;
+    out property <length> widget-height: Theme.clock-height;
     out property <length> desktop-inset: Theme.desktop-inset;
-    out property <length> button-top: timer.y + toggle.y;
-    out property <length> button-height: toggle.height;
-    out property <length> button-width: toggle.width;
-    out property <length> toggle-left: toggle.x;
-    out property <length> reset-left: reset.x;
+    out property <length> widget-gap: Theme.widget-gap;
 
     title: "NanoDeck";
+    width: root.widget-width;
+    height: root.widget-height;
     no-frame: true;
-    background: root.editing ? Theme.edit-fill : Theme.transparent;
+    background: Theme.transparent;
     default-font-family: Theme.label-font-family;
     default-font-size: Theme.label-font-size;
 
-    Card {
-        width: root.widget-width;
-        height: Theme.clock-height;
-
-        Digits {
-            x: Theme.card-padding;
-            y: Theme.card-padding;
-            height: Theme.clock-font-size;
-            text: root.time;
-            font-size: Theme.clock-font-size;
-        }
-
-        if root.period-label != "": Pill {
-            x: parent.width - Theme.card-padding - self.width;
-            y: Theme.card-padding;
-            label: root.period-label;
-        }
-
-        if root.show-seconds: Pill {
-            x: parent.width - Theme.card-padding - self.width;
-            y: Theme.card-padding + Theme.pill-height + Theme.card-gap;
-            label: root.seconds;
-        }
-
-        Text {
-            x: Theme.card-padding;
-            y: parent.height - Theme.card-padding - self.height;
-            text: root.date-stamp;
-            color: Theme.muted-text;
-        }
+    Text {
+        width: parent.width - 2 * (Theme.pill-width + Theme.card-gap);
+        x: (parent.width - self.width) / 2;
+        y: 0px;
+        height: Theme.pill-height;
+        text: root.tagline == "" ? root.date-stamp : root.date-stamp + "  " + root.tagline;
+        color: root.date-color;
+        font-size: Theme.clock-date-font-size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
     }
 
-    timer := Card {
-        y: Theme.clock-height + Theme.card-gap;
-        width: root.widget-width;
-        height: Theme.pomodoro-height;
+    if root.period-label != "": Pill {
+        x: 0px;
+        y: 0px;
+        label: root.period-label;
+    }
 
-        Text {
-            x: Theme.card-padding;
-            y: Theme.card-padding;
-            text: root.finished ? "Pomodoro complete" : "Pomodoro";
-            color: Theme.muted-text;
-        }
+    if root.show-seconds: Pill {
+        x: parent.width - self.width;
+        y: 0px;
+        label: root.seconds;
+    }
 
-        Digits {
-            x: Theme.card-padding;
-            y: Theme.card-padding + Theme.pill-height;
-            height: Theme.timer-font-size;
-            text: root.countdown;
-            font-size: Theme.timer-font-size;
-            color: root.finished ? Theme.alert-orange : Theme.primary-text;
-        }
+    for digit[index] in root.digits: Text {
+        x: index * Theme.clock-digit-width + (index >= 2 ? Theme.clock-colon-width : 0px)
+            + (Theme.clock-digit-width - self.width) / 2;
+        y: Theme.clock-digit-top;
+        width: Theme.clock-font-size / 2;
+        height: Theme.clock-height;
+        text: digit;
+        color: root.digit-color;
+        font-family: Theme.clock-font-family;
+        font-size: Theme.clock-font-size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
 
-        toggle := TimerButton {
-            x: Theme.card-padding;
-            y: parent.height - Theme.card-padding - self.height;
-            label: root.running ? "Pause" : "Start";
-            fill: Theme.accent-violet;
-        }
-
-        reset := TimerButton {
-            x: parent.width - Theme.card-padding - self.width;
-            y: toggle.y;
-            label: "Reset";
-            fill: Theme.elevated-pill;
-        }
+    for dot in 2: Rectangle {
+        x: 2 * Theme.clock-digit-width + (Theme.clock-colon-width - self.width) / 2;
+        y: Theme.clock-first-dot-top + dot * Theme.clock-dot-spacing;
+        width: Theme.clock-dot-size;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.digit-color;
     }
 
     if root.editing: LayoutOutline {
         width: parent.width;
         height: parent.height;
-        background: Theme.transparent;
     }
 }

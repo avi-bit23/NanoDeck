@@ -4,7 +4,7 @@ use slint::{ComponentHandle, PlatformError};
 
 use crate::app::{Surface, WidgetPlatform};
 use crate::desktop::DesktopWidget;
-use crate::providers::telemetry::{Level, Snapshot, Telemetry};
+use crate::providers::telemetry::{Level, Snapshot, Telemetry, read_battery};
 use crate::tray::Tray;
 use crate::win32::Point;
 
@@ -35,21 +35,32 @@ impl TelemetryWidget {
         })
     }
 
-    pub fn create_desktop_window(&self, saved: Option<Point>) -> io::Result<DesktopWidget> {
+    pub fn create_desktop_window(
+        &self,
+        default: Point,
+        saved: Option<Point>,
+    ) -> io::Result<DesktopWidget> {
         DesktopWidget::new(
             self.surface.size.width,
-            self.surface.size.height,
-            self.inset(),
+            self.card_size().1 as u32,
+            default,
             saved,
             &[],
         )
     }
 
-    pub fn inset(&self) -> Point {
-        Point {
-            x: self.component.get_desktop_inset() as i32,
-            y: self.component.get_default_top_inset() as i32,
-        }
+    pub fn card_size(&self) -> (i32, i32) {
+        (
+            self.surface.size.width as i32,
+            self.component.get_card_height() as i32,
+        )
+    }
+
+    pub fn refresh_battery(&mut self) {
+        self.set_snapshot(Snapshot {
+            battery: read_battery(),
+            ..self.displayed
+        });
     }
 
     pub fn set_editing(&mut self, editing: bool) {
@@ -57,6 +68,7 @@ impl TelemetryWidget {
     }
 
     pub fn present(&mut self, desktop: &mut DesktopWidget) -> io::Result<()> {
+        desktop.resize_height(self.card_size().1 as u32)?;
         self.surface.present(desktop, self.component.get_editing())
     }
 
