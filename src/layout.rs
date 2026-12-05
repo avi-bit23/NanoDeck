@@ -11,6 +11,13 @@ const MAX_CONFIG_BYTES: u64 = 4096;
 pub struct Layout {
     pub position: Point,
     pub visible: bool,
+    pub clock: ClockPreferences,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClockPreferences {
+    pub twelve_hour: bool,
+    pub show_seconds: bool,
 }
 
 impl Layout {
@@ -55,17 +62,22 @@ impl Layout {
 
     fn to_toml(self) -> String {
         format!(
-            "x = {}\ny = {}\nvisible = {}\n",
-            self.position.x, self.position.y, self.visible
+            "x = {}\ny = {}\nvisible = {}\nclock_12h = {}\nshow_seconds = {}\n",
+            self.position.x,
+            self.position.y,
+            self.visible,
+            self.clock.twelve_hour,
+            self.clock.show_seconds
         )
     }
 
-    // Read the three scalar keys NanoDeck writes. A partial or invalid file
-    // falls back to the same layout as a missing file.
+    // Older configs omit the clock preferences and use their defaults.
     fn parse(input: &str) -> Option<Self> {
         let mut x = None;
         let mut y = None;
         let mut visible = None;
+        let mut twelve_hour = None;
+        let mut show_seconds = None;
         for line in input.lines() {
             let line = trim(line.split_once('#').map_or(line, |(text, _)| text));
             if line.is_empty() {
@@ -77,12 +89,20 @@ impl Layout {
                 "x" if x.is_none() => x = Some(parse_coordinate(value)?),
                 "y" if y.is_none() => y = Some(parse_coordinate(value)?),
                 "visible" if visible.is_none() => visible = Some(value.parse().ok()?),
+                "clock_12h" if twelve_hour.is_none() => twelve_hour = Some(value.parse().ok()?),
+                "show_seconds" if show_seconds.is_none() => {
+                    show_seconds = Some(value.parse().ok()?)
+                }
                 _ => return None,
             }
         }
         Some(Self {
             position: Point { x: x?, y: y? },
             visible: visible?,
+            clock: ClockPreferences {
+                twelve_hour: twelve_hour.unwrap_or_default(),
+                show_seconds: show_seconds.unwrap_or_default(),
+            },
         })
     }
 }
@@ -119,12 +139,21 @@ mod tests {
         let layout = Layout {
             position: Point { x: -1840, y: 72 },
             visible: false,
+            clock: ClockPreferences::default(),
         };
         assert_eq!(
             Layout::parse("# clock\r\n y = +72\r\nvisible = false\r\nx = -1840 # left monitor\r\n"),
             Some(layout)
         );
         assert_eq!(Layout::parse(&layout.to_toml()), Some(layout));
+        let customized = Layout {
+            clock: ClockPreferences {
+                twelve_hour: true,
+                show_seconds: true,
+            },
+            ..layout
+        };
+        assert_eq!(Layout::parse(&customized.to_toml()), Some(customized));
     }
 
     #[test]

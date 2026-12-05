@@ -12,6 +12,8 @@ const WM_CLOSE: u32 = 0x0010;
 const WM_TIMECHANGE: u32 = 0x001e;
 const WM_CONTEXTMENU: u32 = 0x007b;
 const WM_TIMER: u32 = 0x0113;
+const WM_POWERBROADCAST: u32 = 0x0218;
+const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 const NIN_SELECT: u32 = 0x0400;
 const NIN_KEYSELECT: u32 = 0x0401;
 const TRAY_CALLBACK: u32 = 0x8001;
@@ -40,12 +42,15 @@ const MENU_TOGGLE: usize = 1;
 const MENU_QUIT: usize = 2;
 const MENU_EDIT: usize = 3;
 const MENU_RESET: usize = 4;
+const MENU_CLOCK_12H: usize = 5;
+const MENU_SECONDS: usize = 6;
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
     static EDITING: Cell<bool> = const { Cell::new(false) };
+    static CLOCK_PREFERENCES: Cell<crate::layout::ClockPreferences> = Cell::new(crate::layout::ClockPreferences::default());
 }
 
 pub enum Event {
@@ -56,6 +61,9 @@ pub enum Event {
     ToggleEdit,
     ResetLayout,
     DragEnded,
+    ToggleTwelveHour,
+    ToggleSeconds,
+    ButtonReleased { start: Point, end: Point },
 }
 
 pub struct Tray {
@@ -167,6 +175,10 @@ impl Tray {
     pub fn set_editing(&self, editing: bool) {
         EDITING.set(editing);
     }
+
+    pub fn set_clock_preferences(&self, preferences: crate::layout::ClockPreferences) {
+        CLOCK_PREFERENCES.set(preferences);
+    }
 }
 
 impl Drop for Tray {
@@ -197,6 +209,10 @@ extern "system" fn window_proc(window: Hwnd, message: u32, wparam: usize, lparam
         }
         WM_CLOSE => queue_event(window, Event::Quit),
         WM_TIMECHANGE => queue_event(window, Event::Clock),
+        WM_POWERBROADCAST if wparam == PBT_APMRESUMEAUTOMATIC => {
+            queue_event(window, Event::Clock);
+            return 1;
+        }
         WM_TIMER if wparam == CLOCK_TIMER => {
             stop_clock(window);
             EVENTS.with_borrow_mut(|events| events.push_back(Event::Clock));
@@ -260,6 +276,19 @@ fn show_menu(window: Hwnd) {
     let edit = wide("Edit Layout");
     let reset = wide("Reset Layout");
     let quit = wide("Quit");
+    let twelve_hour = wide("12-hour clock");
+    let seconds = wide("Show seconds");
+    let preferences = CLOCK_PREFERENCES.get();
+    let twelve_hour_flags = if preferences.twelve_hour {
+        MF_CHECKED
+    } else {
+        0
+    };
+    let seconds_flags = if preferences.show_seconds {
+        MF_CHECKED
+    } else {
+        0
+    };
     let edit_flags = if EDITING.get() { MF_CHECKED } else { 0 };
     // SAFETY: CreatePopupMenu takes no inputs and returns an owned menu handle or null.
     let menu = unsafe { CreatePopupMenu() };
@@ -272,6 +301,13 @@ fn show_menu(window: Hwnd) {
         AppendMenuW(menu, 0, MENU_TOGGLE, toggle.as_ptr()) != 0
             && AppendMenuW(menu, edit_flags, MENU_EDIT, edit.as_ptr()) != 0
             && AppendMenuW(menu, 0, MENU_RESET, reset.as_ptr()) != 0
+            && AppendMenuW(
+                menu,
+                twelve_hour_flags,
+                MENU_CLOCK_12H,
+                twelve_hour.as_ptr(),
+            ) != 0
+            && AppendMenuW(menu, seconds_flags, MENU_SECONDS, seconds.as_ptr()) != 0
             && AppendMenuW(menu, 0, MENU_QUIT, quit.as_ptr()) != 0
     };
     let selected = match (populated, menu_position(window)) {
@@ -299,6 +335,8 @@ fn show_menu(window: Hwnd) {
         MENU_TOGGLE => Some(Event::Toggle),
         MENU_EDIT => Some(Event::ToggleEdit),
         MENU_RESET => Some(Event::ResetLayout),
+        MENU_CLOCK_12H => Some(Event::ToggleTwelveHour),
+        MENU_SECONDS => Some(Event::ToggleSeconds),
         MENU_QUIT => Some(Event::Quit),
         _ => None,
     };

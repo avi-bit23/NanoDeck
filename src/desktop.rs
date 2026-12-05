@@ -33,11 +33,13 @@ const BI_RGB: u32 = 0;
 const DIB_RGB_COLORS: u32 = 0;
 const WM_CANCELMODE: u32 = 0x001f;
 const WM_NCHITTEST: u32 = 0x0084;
+const WM_MOUSEACTIVATE: u32 = 0x0021;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_CAPTURECHANGED: u32 = 0x0215;
 const HTCLIENT: isize = 1;
+const MA_NOACTIVATE: isize = 3;
 const CLOCK_SUBCLASS: usize = 1;
 
 #[repr(C)]
@@ -168,13 +170,49 @@ unsafe extern "system" {
 
 pub struct DesktopClock {
     window: Hwnd,
+    buttons_window: Hwnd,
     desktop: Hwnd,
     bitmap: Bitmap,
+    buttons_bitmap: Bitmap,
+    buttons: ButtonAreas,
     size: Size,
 }
 
+#[derive(Clone, Copy)]
+pub struct ButtonAreas {
+    pub toggle: Rect,
+    pub reset: Rect,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Toggle,
+    Reset,
+}
+
+impl ButtonAreas {
+    pub fn action_at(self, point: Point) -> Option<Button> {
+        let contains = |rect: Rect| {
+            (rect.left..rect.right).contains(&point.x) && (rect.top..rect.bottom).contains(&point.y)
+        };
+        if contains(self.toggle) {
+            Some(Button::Toggle)
+        } else if contains(self.reset) {
+            Some(Button::Reset)
+        } else {
+            None
+        }
+    }
+}
+
 impl DesktopClock {
-    pub fn new(width: u32, height: u32, inset: i32, saved: Option<Point>) -> io::Result<Self> {
+    pub fn new(
+        width: u32,
+        height: u32,
+        inset: i32,
+        saved: Option<Point>,
+        buttons: ButtonAreas,
+    ) -> io::Result<Self> {
         let dimensions_error = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid clock size");
         let size = Size {
             width: i32::try_from(width).map_err(|_| dimensions_error())?,
@@ -185,6 +223,7 @@ impl DesktopClock {
             .filter(|&count| count > 0 && count <= isize::MAX as usize / 4)
             .ok_or_else(dimensions_error)?;
         let bitmap = Bitmap::new(&size, pixel_count)?;
+        let buttons_bitmap = Bitmap::new(&size, pixel_count)?;
         // SAFETY: GetShellWindow takes no arguments and returns a borrowed shell HWND.
         let desktop = unsafe { GetShellWindow() };
         if desktop.is_null() {
@@ -197,11 +236,22 @@ impl DesktopClock {
 
         let _dpi = DpiContext::for_window(desktop)?;
         let position = layout_position(saved, &size, inset)?;
-        let window = create_clock_window(desktop, application, &size, position)?;
+        let window = create_clock_window(desktop, application, &size, position, true, clock_proc)?;
+        let buttons_window =
+            match create_clock_window(window, application, &size, position, false, buttons_proc) {
+                Ok(window) => window,
+                Err(error) => {
+                    destroy_clock_window(window, clock_proc);
+                    return Err(error);
+                }
+            };
         Ok(Self {
             window,
+            buttons_window,
             desktop,
             bitmap,
+            buttons_bitmap,
+            buttons,
             size,
         })
     }
@@ -217,11 +267,16 @@ impl DesktopClock {
         if window_position(self.window)? != position {
             move_window(self.window, position)?;
         }
+        if window_position(self.buttons_window)? != position {
+            move_window(self.buttons_window, position)?;
+        }
         Ok(position)
     }
 
     pub fn set_editing(&self, editing: bool) -> io::Result<()> {
-        if !editing {
+        if editing {
+            self.hide_buttons()?;
+        } else {
             finish_drag(self.window);
         }
         // SAFETY: This window belongs to the current thread and has nonzero extended styles.
@@ -260,13 +315,43 @@ impl DesktopClock {
         Ok(())
     }
 
-    pub fn pixels(&mut self) -> &mut [[u8; 4]] {
-        // SAFETY: The selected top-down 32-bpp DIB has exactly this initialized pixel storage.
-        // This borrow is exclusive and the bitmap lives until DesktopClock is dropped.
-        unsafe { std::slice::from_raw_parts_mut(self.bitmap.pixels, self.bitmap.len) }
+    pub fn present(
+        &mut self,
+        pixels: impl Iterator<Item = [u8; 4]>,
+        editing: bool,
+    ) -> io::Result<()> {
+        // Keep every visible button pixel in exactly one layer. Zero-alpha pixels
+        // in the input layer let User32 route clicks to other processes.
+        let visual = self.bitmap.pixels_mut();
+        for (target, pixel) in visual.iter_mut().zip(pixels) {
+            *target = pixel;
+        }
+        if !editing {
+            let input = self.buttons_bitmap.pixels_mut();
+            let width = self.size.width as usize;
+            for rect in [self.buttons.toggle, self.buttons.reset] {
+                for y in rect.top as usize..rect.bottom as usize {
+                    let range = y * width + rect.left as usize..y * width + rect.right as usize;
+                    input[range.clone()].copy_from_slice(&visual[range.clone()]);
+                    visual[range].fill([0; 4]);
+                }
+            }
+        }
+        self.update_layer(self.window, &self.bitmap, null())?;
+        if !editing {
+            let position = self.position()?;
+            self.update_layer(self.buttons_window, &self.buttons_bitmap, &position)?;
+        }
+        Ok(())
     }
 
-    pub fn present(&self) -> io::Result<()> {
+    fn update_layer(
+        &self,
+        window: Hwnd,
+        bitmap: &Bitmap,
+        position: *const Point,
+    ) -> io::Result<()> {
+        let _dpi = DpiContext::for_window(window)?;
         let source = Point { x: 0, y: 0 };
         let blend = BlendFunction {
             operation: AC_SRC_OVER,
@@ -278,11 +363,11 @@ impl DesktopClock {
         // UpdateLayeredWindow refer to live values for the duration of this call.
         let updated = unsafe {
             UpdateLayeredWindow(
-                self.window,
+                window,
                 null_mut(),
-                null(),
+                position,
                 &self.size,
-                self.bitmap.dc,
+                bitmap.dc,
                 &source,
                 0,
                 &blend,
@@ -295,7 +380,7 @@ impl DesktopClock {
         Ok(())
     }
 
-    pub fn show(&self) -> io::Result<()> {
+    pub fn show(&self, editing: bool) -> io::Result<()> {
         // Win+D raises the shell desktop. Place the popup immediately above it so a tray
         // toggle works in that state and the owner moves the clock when the desktop changes.
         // SAFETY: User32 only inspects the desktop and its preceding window here.
@@ -312,43 +397,63 @@ impl DesktopClock {
                 (previous, SWP_SHOWWINDOW)
             }
         };
-        self.set_visibility(after, flags)
+        set_visibility(self.window, after, flags)?;
+        if !editing {
+            self.show_buttons()?;
+        }
+        Ok(())
     }
 
     pub fn hide(&self) -> io::Result<()> {
         finish_drag(self.window);
-        self.set_visibility(null_mut(), SWP_HIDEWINDOW | SWP_NOZORDER)
+        self.hide_buttons()?;
+        set_visibility(self.window, null_mut(), SWP_HIDEWINDOW | SWP_NOZORDER)
     }
 
-    fn set_visibility(&self, after: Hwnd, flags: u32) -> io::Result<()> {
-        // SAFETY: This HWND belongs to this thread. The flags preserve its dimensions and
-        // position and prevent activation.
-        let changed = unsafe {
-            SetWindowPos(
-                self.window,
-                after,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | flags,
-            )
-        };
-        if changed == 0 {
-            return Err(error("SetWindowPos(clock visibility)"));
-        }
-        Ok(())
+    pub fn show_buttons(&self) -> io::Result<()> {
+        set_visibility(
+            self.buttons_window,
+            null_mut(),
+            SWP_SHOWWINDOW | SWP_NOZORDER,
+        )
     }
+
+    fn hide_buttons(&self) -> io::Result<()> {
+        finish_button_press(self.buttons_window);
+        set_visibility(
+            self.buttons_window,
+            null_mut(),
+            SWP_HIDEWINDOW | SWP_NOZORDER,
+        )
+    }
+}
+
+fn set_visibility(window: Hwnd, after: Hwnd, flags: u32) -> io::Result<()> {
+    // SAFETY: This HWND belongs to this thread. The flags preserve its dimensions and
+    // position and prevent activation.
+    let changed = unsafe {
+        SetWindowPos(
+            window,
+            after,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | flags,
+        )
+    };
+    if changed == 0 {
+        return Err(error("SetWindowPos(clock visibility)"));
+    }
+    Ok(())
 }
 
 impl Drop for DesktopClock {
     fn drop(&mut self) {
         finish_drag(self.window);
-        // SAFETY: This destroys the clock on its creating thread before its DIB is freed.
-        unsafe {
-            RemoveWindowSubclass(self.window, clock_proc, CLOCK_SUBCLASS);
-            DestroyWindow(self.window);
-        }
+        finish_button_press(self.buttons_window);
+        destroy_clock_window(self.buttons_window, buttons_proc);
+        destroy_clock_window(self.window, clock_proc);
     }
 }
 
@@ -420,16 +525,19 @@ fn layout_position(saved: Option<Point>, size: &Size, inset: i32) -> io::Result<
 }
 
 fn create_clock_window(
-    desktop: Hwnd,
+    owner: Hwnd,
     application: Handle,
     size: &Size,
     origin: Point,
+    click_through: bool,
+    proc: SubclassProc,
 ) -> io::Result<Hwnd> {
     let static_class: Vec<_> = "Static\0".encode_utf16().collect();
-    // SAFETY: The shell handle owns the popup, and the class name is terminated UTF-16.
+    let transparent = if click_through { WS_EX_TRANSPARENT } else { 0 };
+    // SAFETY: The owner is a live HWND, and the class name is terminated UTF-16.
     let window = unsafe {
         CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_LAYERED | transparent | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             static_class.as_ptr(),
             null(),
             WS_POPUP,
@@ -437,7 +545,7 @@ fn create_clock_window(
             origin.y,
             size.width,
             size.height,
-            desktop,
+            owner,
             null_mut(),
             application,
             null_mut(),
@@ -447,12 +555,20 @@ fn create_clock_window(
         return Err(error("CreateWindowExW(clock)"));
     }
     // SAFETY: The window and subclass procedure both live on the UI thread.
-    if unsafe { SetWindowSubclass(window, clock_proc, CLOCK_SUBCLASS, 0) } == 0 {
+    if unsafe { SetWindowSubclass(window, proc, CLOCK_SUBCLASS, 0) } == 0 {
         // SAFETY: Clean up the just-created window on this thread.
         unsafe { DestroyWindow(window) };
         return Err(io::Error::other("could not subclass NanoDeck clock window"));
     }
     Ok(window)
+}
+
+fn destroy_clock_window(window: Hwnd, proc: SubclassProc) {
+    // SAFETY: Remove the installed subclass and destroy its window on the creating thread.
+    unsafe {
+        RemoveWindowSubclass(window, proc, CLOCK_SUBCLASS);
+        DestroyWindow(window);
+    }
 }
 
 fn window_position(window: Hwnd) -> io::Result<Point> {
@@ -496,6 +612,67 @@ struct Drag {
 
 thread_local! {
     static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
+    static BUTTON_PRESS: Cell<Option<(Hwnd, Point)>> = const { Cell::new(None) };
+}
+
+fn finish_button_press(window: Hwnd) -> Option<Point> {
+    let (owner, point) = BUTTON_PRESS.get()?;
+    if owner != window {
+        return None;
+    }
+    BUTTON_PRESS.set(None);
+    // SAFETY: Capture is only released while it still belongs to this window.
+    unsafe {
+        if GetCapture() == window {
+            ReleaseCapture();
+        }
+    }
+    Some(point)
+}
+
+fn client_point(lparam: isize) -> Point {
+    Point {
+        x: lparam as i16 as i32,
+        y: (lparam >> 16) as i16 as i32,
+    }
+}
+
+extern "system" fn buttons_proc(
+    window: Hwnd,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    _id: usize,
+    _data: usize,
+) -> isize {
+    match message {
+        WM_NCHITTEST => HTCLIENT,
+        WM_MOUSEACTIVATE => MA_NOACTIVATE,
+        WM_LBUTTONDOWN => {
+            // SAFETY: SetCapture targets the input window on the current UI thread.
+            unsafe { SetCapture(window) };
+            BUTTON_PRESS.set(Some((window, client_point(lparam))));
+            0
+        }
+        WM_LBUTTONUP => {
+            if let Some(start) = finish_button_press(window) {
+                queue_event(
+                    window,
+                    Event::ButtonReleased {
+                        start,
+                        end: client_point(lparam),
+                    },
+                );
+            }
+            0
+        }
+        WM_CANCELMODE | WM_CAPTURECHANGED => {
+            finish_button_press(window);
+            0
+        }
+        // SAFETY: Forward the original subclass message and parameters.
+        _ => unsafe { DefSubclassProc(window, message, wparam, lparam) },
+    }
 }
 
 fn cursor_position() -> Option<Point> {
@@ -584,6 +761,11 @@ struct Bitmap {
 }
 
 impl Bitmap {
+    fn pixels_mut(&mut self) -> &mut [[u8; 4]] {
+        // SAFETY: The top-down 32-bpp DIB has this allocated pixel storage and is exclusively borrowed.
+        unsafe { std::slice::from_raw_parts_mut(self.pixels, self.len) }
+    }
+
     fn new(size: &Size, len: usize) -> io::Result<Self> {
         let info = BitmapInfo {
             header: BitmapInfoHeader {

@@ -6,6 +6,8 @@ mod app;
 mod desktop;
 #[cfg(windows)]
 mod layout;
+#[cfg(any(windows, test))]
+mod pomodoro;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]

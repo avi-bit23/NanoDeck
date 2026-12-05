@@ -10,7 +10,7 @@ pub struct Point {
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Rect {
     pub left: i32,
     pub top: i32,
@@ -21,10 +21,10 @@ pub struct Rect {
 #[repr(C)]
 #[derive(Default)]
 pub struct LocalTime {
-    year: u16,
-    month: u16,
-    day_of_week: u16,
-    day: u16,
+    pub year: u16,
+    pub month: u16,
+    pub day_of_week: u16,
+    pub day: u16,
     pub hour: u16,
     pub minute: u16,
     pub second: u16,
