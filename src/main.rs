@@ -9,6 +9,10 @@ mod layout;
 #[cfg(any(windows, test))]
 mod pomodoro;
 #[cfg(windows)]
+mod providers;
+#[cfg(windows)]
+mod telemetry_widget;
+#[cfg(windows)]
 mod tray;
 #[cfg(windows)]
 mod win32;

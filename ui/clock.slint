@@ -1,17 +1,5 @@
 import { Theme } from "theme.slint";
-
-component Card inherits Rectangle {
-    background: Theme.card-surface;
-    border-color: Theme.card-border;
-    border-width: Theme.card-border-width;
-    border-radius: Theme.card-radius;
-}
-
-component Digits inherits Text {
-    color: Theme.primary-text;
-    font-family: Theme.digits-font-family;
-    vertical-alignment: center;
-}
+import { Card, Digits, LayoutOutline } from "card.slint";
 
 component Pill inherits Rectangle {
     in property <string> label;
@@ -137,24 +125,9 @@ export component ClockWindow inherits Window {
         }
     }
 
-    if root.editing: Rectangle {
+    if root.editing: LayoutOutline {
         width: parent.width;
         height: parent.height;
-        for dash in ceil((self.width - Theme.edit-dash-length) / Theme.edit-dash-step): Rectangle {
-            x: dash * Theme.edit-dash-step;
-            y: 0px;
-            width: Theme.edit-dash-length;
-            height: parent.height;
-            Rectangle { y: 0px; width: parent.width; height: Theme.edit-stroke-width; background: Theme.edit-border; }
-            Rectangle { y: parent.height - self.height; width: parent.width; height: Theme.edit-stroke-width; background: Theme.edit-border; }
-        }
-        for dash in ceil((self.height - Theme.edit-dash-length) / Theme.edit-dash-step): Rectangle {
-            x: 0px;
-            y: dash * Theme.edit-dash-step;
-            width: parent.width;
-            height: Theme.edit-dash-length;
-            Rectangle { x: 0px; width: Theme.edit-stroke-width; height: parent.height; background: Theme.edit-border; }
-            Rectangle { x: parent.width - self.width; width: Theme.edit-stroke-width; height: parent.height; background: Theme.edit-border; }
-        }
+        background: Theme.transparent;
     }
 }

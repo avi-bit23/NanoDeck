@@ -18,6 +18,7 @@ const NIN_SELECT: u32 = 0x0400;
 const NIN_KEYSELECT: u32 = 0x0401;
 const TRAY_CALLBACK: u32 = 0x8001;
 const CLOCK_TIMER: usize = 1;
+const TELEMETRY_TIMER: usize = 2;
 
 const TRAY_ICON: u32 = 1;
 const IDI_APPLICATION: usize = 32512;
@@ -44,23 +45,27 @@ const MENU_EDIT: usize = 3;
 const MENU_RESET: usize = 4;
 const MENU_CLOCK_12H: usize = 5;
 const MENU_SECONDS: usize = 6;
+const MENU_TELEMETRY: usize = 7;
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
     static EDITING: Cell<bool> = const { Cell::new(false) };
+    static TELEMETRY_VISIBLE: Cell<bool> = const { Cell::new(true) };
     static CLOCK_PREFERENCES: Cell<crate::layout::ClockPreferences> = Cell::new(crate::layout::ClockPreferences::default());
 }
 
 pub enum Event {
     Toggle,
+    ToggleTelemetry,
     Quit,
     Clock,
+    Telemetry,
     ShellChanged,
     ToggleEdit,
     ResetLayout,
-    DragEnded,
+    DragEnded(Hwnd),
     ToggleTwelveHour,
     ToggleSeconds,
     ButtonReleased { start: Point, end: Point },
@@ -161,15 +166,31 @@ impl Tray {
     }
 
     pub fn schedule_clock(&self, delay_ms: u32) -> io::Result<()> {
+        self.schedule(CLOCK_TIMER, delay_ms)
+    }
+
+    pub fn schedule_telemetry(&self, delay_ms: u32) -> io::Result<()> {
+        self.schedule(TELEMETRY_TIMER, delay_ms)
+    }
+
+    fn schedule(&self, timer: usize, delay_ms: u32) -> io::Result<()> {
         // SAFETY: The tray HWND belongs to this thread. No callback pointer is supplied.
-        if unsafe { SetTimer(self.window, CLOCK_TIMER, delay_ms, None) } == 0 {
-            return Err(error("schedule NanoDeck clock tick"));
+        if unsafe { SetTimer(self.window, timer, delay_ms, None) } == 0 {
+            return Err(error("schedule NanoDeck widget tick"));
         }
         Ok(())
     }
 
     pub fn stop_clock(&self) {
-        stop_clock(self.window);
+        stop_timer(self.window, CLOCK_TIMER);
+    }
+
+    pub fn stop_telemetry(&self) {
+        stop_timer(self.window, TELEMETRY_TIMER);
+    }
+
+    pub fn set_telemetry_visible(&self, visible: bool) {
+        TELEMETRY_VISIBLE.set(visible);
     }
 
     pub fn set_editing(&self, editing: bool) {
@@ -184,7 +205,8 @@ impl Tray {
 impl Drop for Tray {
     fn drop(&mut self) {
         let icon = NotifyIconData::new(self.window);
-        stop_clock(self.window);
+        self.stop_clock();
+        self.stop_telemetry();
         // SAFETY: The live tray HWND and registered class belong to the current thread.
         unsafe {
             Shell_NotifyIconW(NIM_DELETE, &icon);
@@ -214,8 +236,12 @@ extern "system" fn window_proc(window: Hwnd, message: u32, wparam: usize, lparam
             return 1;
         }
         WM_TIMER if wparam == CLOCK_TIMER => {
-            stop_clock(window);
+            stop_timer(window, CLOCK_TIMER);
             EVENTS.with_borrow_mut(|events| events.push_back(Event::Clock));
+        }
+        WM_TIMER if wparam == TELEMETRY_TIMER => {
+            stop_timer(window, TELEMETRY_TIMER);
+            EVENTS.with_borrow_mut(|events| events.push_back(Event::Telemetry));
         }
         taskbar_created if taskbar_created != 0 && taskbar_created == TASKBAR_CREATED.get() => {
             let _ = register_icon(window);
@@ -229,9 +255,9 @@ extern "system" fn window_proc(window: Hwnd, message: u32, wparam: usize, lparam
     0
 }
 
-fn stop_clock(window: Hwnd) {
-    // SAFETY: The caller owns the window on this thread and CLOCK_TIMER identifies its timer.
-    unsafe { KillTimer(window, CLOCK_TIMER) };
+fn stop_timer(window: Hwnd, timer: usize) {
+    // SAFETY: The caller owns the window on this thread and the ID identifies its timer.
+    unsafe { KillTimer(window, timer) };
 }
 
 pub fn queue_event(window: Hwnd, event: Event) {
@@ -273,6 +299,11 @@ fn register_icon(window: Hwnd) -> io::Result<()> {
 
 fn show_menu(window: Hwnd) {
     let toggle = wide("Show/Hide");
+    let telemetry = wide(if TELEMETRY_VISIBLE.get() {
+        "Hide System Telemetry"
+    } else {
+        "Show System Telemetry"
+    });
     let edit = wide("Edit Layout");
     let reset = wide("Reset Layout");
     let quit = wide("Quit");
@@ -299,6 +330,7 @@ fn show_menu(window: Hwnd) {
     // SAFETY: The menu is live and the item names are terminated UTF-16 strings.
     let populated = unsafe {
         AppendMenuW(menu, 0, MENU_TOGGLE, toggle.as_ptr()) != 0
+            && AppendMenuW(menu, 0, MENU_TELEMETRY, telemetry.as_ptr()) != 0
             && AppendMenuW(menu, edit_flags, MENU_EDIT, edit.as_ptr()) != 0
             && AppendMenuW(menu, 0, MENU_RESET, reset.as_ptr()) != 0
             && AppendMenuW(
@@ -333,6 +365,7 @@ fn show_menu(window: Hwnd) {
     unsafe { DestroyMenu(menu) };
     let event = match selected {
         MENU_TOGGLE => Some(Event::Toggle),
+        MENU_TELEMETRY => Some(Event::ToggleTelemetry),
         MENU_EDIT => Some(Event::ToggleEdit),
         MENU_RESET => Some(Event::ResetLayout),
         MENU_CLOCK_12H => Some(Event::ToggleTwelveHour),

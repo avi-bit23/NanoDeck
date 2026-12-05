@@ -168,14 +168,18 @@ unsafe extern "system" {
     fn DeleteDC(dc: Handle) -> i32;
 }
 
-pub struct DesktopClock {
+pub struct DesktopWidget {
     window: Hwnd,
-    buttons_window: Hwnd,
     desktop: Hwnd,
     bitmap: Bitmap,
-    buttons_bitmap: Bitmap,
-    buttons: ButtonAreas,
+    buttons: Option<ButtonLayer>,
     size: Size,
+}
+
+struct ButtonLayer {
+    window: Hwnd,
+    bitmap: Bitmap,
+    areas: ButtonAreas,
 }
 
 #[derive(Clone, Copy)]
@@ -205,15 +209,16 @@ impl ButtonAreas {
     }
 }
 
-impl DesktopClock {
+impl DesktopWidget {
     pub fn new(
         width: u32,
         height: u32,
-        inset: i32,
+        inset: Point,
         saved: Option<Point>,
-        buttons: ButtonAreas,
+        buttons: Option<ButtonAreas>,
     ) -> io::Result<Self> {
-        let dimensions_error = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid clock size");
+        let dimensions_error =
+            || io::Error::new(io::ErrorKind::InvalidInput, "Invalid widget size");
         let size = Size {
             width: i32::try_from(width).map_err(|_| dimensions_error())?,
             height: i32::try_from(height).map_err(|_| dimensions_error())?,
@@ -223,7 +228,6 @@ impl DesktopClock {
             .filter(|&count| count > 0 && count <= isize::MAX as usize / 4)
             .ok_or_else(dimensions_error)?;
         let bitmap = Bitmap::new(&size, pixel_count)?;
-        let buttons_bitmap = Bitmap::new(&size, pixel_count)?;
         // SAFETY: GetShellWindow takes no arguments and returns a borrowed shell HWND.
         let desktop = unsafe { GetShellWindow() };
         if desktop.is_null() {
@@ -236,24 +240,36 @@ impl DesktopClock {
 
         let _dpi = DpiContext::for_window(desktop)?;
         let position = layout_position(saved, &size, inset)?;
-        let window = create_clock_window(desktop, application, &size, position, true, clock_proc)?;
-        let buttons_window =
-            match create_clock_window(window, application, &size, position, false, buttons_proc) {
-                Ok(window) => window,
-                Err(error) => {
-                    destroy_clock_window(window, clock_proc);
-                    return Err(error);
-                }
-            };
-        Ok(Self {
+        let window =
+            create_widget_window(desktop, application, &size, position, true, widget_proc)?;
+        let mut widget = Self {
             window,
-            buttons_window,
             desktop,
             bitmap,
-            buttons_bitmap,
-            buttons,
+            buttons: None,
             size,
-        })
+        };
+        if let Some(areas) = buttons {
+            let bitmap = Bitmap::new(&widget.size, pixel_count)?;
+            let window = create_widget_window(
+                window,
+                application,
+                &widget.size,
+                position,
+                false,
+                buttons_proc,
+            )?;
+            widget.buttons = Some(ButtonLayer {
+                window,
+                bitmap,
+                areas,
+            });
+        }
+        Ok(widget)
+    }
+
+    pub fn owns(&self, window: Hwnd) -> bool {
+        self.window == window
     }
 
     pub fn position(&self) -> io::Result<Point> {
@@ -261,14 +277,16 @@ impl DesktopClock {
         window_position(self.window)
     }
 
-    pub fn place(&self, saved: Option<Point>, inset: i32) -> io::Result<Point> {
+    pub fn place(&self, saved: Option<Point>, inset: Point) -> io::Result<Point> {
         let _dpi = DpiContext::for_window(self.window)?;
         let position = layout_position(saved, &self.size, inset)?;
         if window_position(self.window)? != position {
             move_window(self.window, position)?;
         }
-        if window_position(self.buttons_window)? != position {
-            move_window(self.buttons_window, position)?;
+        if let Some(buttons) = &self.buttons
+            && window_position(buttons.window)? != position
+        {
+            move_window(buttons.window, position)?;
         }
         Ok(position)
     }
@@ -326,10 +344,10 @@ impl DesktopClock {
         for (target, pixel) in visual.iter_mut().zip(pixels) {
             *target = pixel;
         }
-        if !editing {
-            let input = self.buttons_bitmap.pixels_mut();
+        if !editing && let Some(buttons) = &mut self.buttons {
+            let input = buttons.bitmap.pixels_mut();
             let width = self.size.width as usize;
-            for rect in [self.buttons.toggle, self.buttons.reset] {
+            for rect in [buttons.areas.toggle, buttons.areas.reset] {
                 for y in rect.top as usize..rect.bottom as usize {
                     let range = y * width + rect.left as usize..y * width + rect.right as usize;
                     input[range.clone()].copy_from_slice(&visual[range.clone()]);
@@ -338,9 +356,9 @@ impl DesktopClock {
             }
         }
         self.update_layer(self.window, &self.bitmap, null())?;
-        if !editing {
+        if !editing && let Some(buttons) = &self.buttons {
             let position = self.position()?;
-            self.update_layer(self.buttons_window, &self.buttons_bitmap, &position)?;
+            self.update_layer(buttons.window, &buttons.bitmap, &position)?;
         }
         Ok(())
     }
@@ -411,20 +429,18 @@ impl DesktopClock {
     }
 
     pub fn show_buttons(&self) -> io::Result<()> {
-        set_visibility(
-            self.buttons_window,
-            null_mut(),
-            SWP_SHOWWINDOW | SWP_NOZORDER,
-        )
+        if let Some(buttons) = &self.buttons {
+            set_visibility(buttons.window, null_mut(), SWP_SHOWWINDOW | SWP_NOZORDER)?;
+        }
+        Ok(())
     }
 
     fn hide_buttons(&self) -> io::Result<()> {
-        finish_button_press(self.buttons_window);
-        set_visibility(
-            self.buttons_window,
-            null_mut(),
-            SWP_HIDEWINDOW | SWP_NOZORDER,
-        )
+        if let Some(buttons) = &self.buttons {
+            finish_button_press(buttons.window);
+            set_visibility(buttons.window, null_mut(), SWP_HIDEWINDOW | SWP_NOZORDER)?;
+        }
+        Ok(())
     }
 }
 
@@ -448,12 +464,14 @@ fn set_visibility(window: Hwnd, after: Hwnd, flags: u32) -> io::Result<()> {
     Ok(())
 }
 
-impl Drop for DesktopClock {
+impl Drop for DesktopWidget {
     fn drop(&mut self) {
         finish_drag(self.window);
-        finish_button_press(self.buttons_window);
-        destroy_clock_window(self.buttons_window, buttons_proc);
-        destroy_clock_window(self.window, clock_proc);
+        if let Some(buttons) = &self.buttons {
+            finish_button_press(buttons.window);
+            destroy_widget_window(buttons.window, buttons_proc);
+        }
+        destroy_widget_window(self.window, widget_proc);
     }
 }
 
@@ -482,7 +500,7 @@ impl Drop for DpiContext {
     }
 }
 
-fn layout_position(saved: Option<Point>, size: &Size, inset: i32) -> io::Result<Point> {
+fn layout_position(saved: Option<Point>, size: &Size, inset: Point) -> io::Result<Point> {
     if let Some(position) = saved {
         let bounds = Rect {
             left: position.x,
@@ -518,13 +536,16 @@ fn layout_position(saved: Option<Point>, size: &Size, inset: i32) -> io::Result<
         return Err(error("SystemParametersInfoW(SPI_GETWORKAREA)"));
     }
     let position = saved.unwrap_or(Point {
-        x: area.right.saturating_sub(size.width).saturating_sub(inset),
-        y: area.top.saturating_add(inset),
+        x: area
+            .right
+            .saturating_sub(size.width)
+            .saturating_sub(inset.x),
+        y: area.top.saturating_add(inset.y),
     });
     Ok(clamp_position(position, &area, size.width, size.height))
 }
 
-fn create_clock_window(
+fn create_widget_window(
     owner: Hwnd,
     application: Handle,
     size: &Size,
@@ -563,7 +584,7 @@ fn create_clock_window(
     Ok(window)
 }
 
-fn destroy_clock_window(window: Hwnd, proc: SubclassProc) {
+fn destroy_widget_window(window: Hwnd, proc: SubclassProc) {
     // SAFETY: Remove the installed subclass and destroy its window on the creating thread.
     unsafe {
         RemoveWindowSubclass(window, proc, CLOCK_SUBCLASS);
@@ -690,11 +711,11 @@ fn finish_drag(window: Hwnd) {
                 ReleaseCapture();
             }
         }
-        queue_event(window, Event::DragEnded);
+        queue_event(window, Event::DragEnded(window));
     }
 }
 
-extern "system" fn clock_proc(
+extern "system" fn widget_proc(
     window: Hwnd,
     message: u32,
     wparam: usize,

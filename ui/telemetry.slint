@@ -1,0 +1,112 @@
+import { Theme } from "theme.slint";
+import { Card, Digits, LayoutOutline } from "card.slint";
+
+export struct Metric {
+    value: string,
+    percent: int,
+    warning: bool,
+}
+
+component MetricRow inherits Rectangle {
+    in property <string> label;
+    in property <Metric> metric;
+    height: Theme.telemetry-row-height;
+
+    Text {
+        x: 0px;
+        y: 0px;
+        text: root.label;
+        color: Theme.muted-text;
+    }
+
+    Digits {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        horizontal-alignment: right;
+        text: root.metric.value;
+    }
+
+    Rectangle {
+        y: parent.height - self.height;
+        width: parent.width;
+        height: Theme.telemetry-bar-height;
+        border-radius: self.height / 2;
+        background: Theme.elevated-pill;
+
+        if root.metric.percent > 0: Rectangle {
+            width: parent.width * root.metric.percent / 100;
+            height: parent.height;
+            border-radius: self.height / 2;
+            background: root.metric.warning ? Theme.alert-orange : Theme.accent-violet;
+        }
+    }
+}
+
+export component TelemetryWindow inherits Window {
+    in property <Metric> cpu: { value: "—", percent: 0, warning: false };
+    in property <Metric> memory: { value: "—", percent: 0, warning: false };
+    in property <Metric> battery;
+    in property <bool> has-battery;
+    in property <bool> editing;
+
+    out property <length> widget-width: Theme.card-width;
+    out property <length> row-step: Theme.telemetry-row-height + Theme.card-gap;
+    out property <length> widget-height: 2 * Theme.card-padding + Theme.telemetry-heading-height + 3 * row-step;
+    out property <length> card-height: root.widget-height - (root.has-battery ? 0px : row-step);
+    out property <length> desktop-inset: Theme.desktop-inset;
+    out property <length> default-top-inset: Theme.desktop-inset + Theme.clock-height + Theme.pomodoro-height + 2 * Theme.card-gap;
+
+    title: "NanoDeck";
+    width: root.widget-width;
+    height: root.widget-height;
+    no-frame: true;
+    background: Theme.transparent;
+    default-font-family: Theme.label-font-family;
+    default-font-size: Theme.label-font-size;
+
+    Card {
+        x: 0px;
+        y: 0px;
+        width: root.widget-width;
+        height: root.card-height;
+
+        Text {
+            x: Theme.card-padding;
+            y: Theme.card-padding;
+            text: "System Telemetry";
+            color: Theme.primary-text;
+        }
+
+        cpu-row := MetricRow {
+            x: Theme.card-padding;
+            y: Theme.card-padding + Theme.telemetry-heading-height + Theme.card-gap;
+            width: parent.width - 2 * Theme.card-padding;
+            label: "CPU";
+            metric: root.cpu;
+        }
+
+        memory-row := MetricRow {
+            x: cpu-row.x;
+            y: cpu-row.y + root.row-step;
+            width: cpu-row.width;
+            label: "RAM";
+            metric: root.memory;
+        }
+
+        if root.has-battery: MetricRow {
+            x: cpu-row.x;
+            y: memory-row.y + root.row-step;
+            width: cpu-row.width;
+            label: "Battery";
+            metric: root.battery;
+        }
+    }
+
+    if root.editing: LayoutOutline {
+        x: 0px;
+        y: 0px;
+        width: root.widget-width;
+        height: root.card-height;
+    }
+}

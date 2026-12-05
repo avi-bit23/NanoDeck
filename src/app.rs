@@ -1,4 +1,4 @@
-use std::{error::Error, path::Path, rc::Rc, time::Instant};
+use std::{cell::Cell, error::Error, path::Path, rc::Rc, time::Instant};
 
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
@@ -6,27 +6,92 @@ use slint::platform::software_renderer::{
 use slint::platform::{Platform, WindowAdapter};
 use slint::{ComponentHandle, PhysicalSize, PlatformError, platform};
 
-use crate::desktop::{Button, ButtonAreas, DesktopClock};
+use crate::desktop::{Button, ButtonAreas, DesktopWidget};
 use crate::layout::{ClockPreferences, Layout};
 use crate::pomodoro::Pomodoro;
+use crate::telemetry_widget::TelemetryWidget;
 use crate::tray::{Event, Tray};
 use crate::win32::{LocalTime, Point, Rect};
 
 slint::slint! { export { ClockWindow } from "../ui/clock.slint"; }
 
-struct ClockPlatform(Rc<MinimalSoftwareWindow>);
+#[derive(Clone, Default)]
+pub(crate) struct WidgetPlatform(Rc<Cell<Option<Rc<MinimalSoftwareWindow>>>>);
 
-impl Platform for ClockPlatform {
+impl Platform for WidgetPlatform {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
-        Ok(self.0.clone())
+        self.0
+            .take()
+            .map(|window| window as Rc<dyn WindowAdapter>)
+            .ok_or_else(|| PlatformError::Other("No NanoDeck software window prepared".into()))
+    }
+}
+
+impl WidgetPlatform {
+    pub(crate) fn install() -> Result<Self, platform::SetPlatformError> {
+        let platform = Self::default();
+        platform::set_platform(Box::new(platform.clone()))?;
+        Ok(platform)
+    }
+
+    pub(crate) fn prepare_window(&self) -> Rc<MinimalSoftwareWindow> {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        self.0.set(Some(window.clone()));
+        window
+    }
+}
+
+pub(crate) struct Surface {
+    window: Rc<MinimalSoftwareWindow>,
+    pub(crate) size: PhysicalSize,
+    frame: Vec<PremultipliedRgbaColor>,
+}
+
+impl Surface {
+    pub(crate) fn new(window: Rc<MinimalSoftwareWindow>, width: f32, height: f32) -> Self {
+        let size = PhysicalSize::new(width as u32, height as u32);
+        window.set_size(size);
+        Self {
+            window,
+            size,
+            frame: vec![PremultipliedRgbaColor::default(); (size.width * size.height) as usize],
+        }
+    }
+
+    pub(crate) fn request_redraw(&self) {
+        self.window.request_redraw();
+    }
+
+    pub(crate) fn draw(&mut self) -> bool {
+        platform::update_timers_and_animations();
+        self.window.draw_if_needed(|renderer| {
+            renderer.render(&mut self.frame, self.size.width as usize);
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pixels(&self) -> &[PremultipliedRgbaColor] {
+        &self.frame
+    }
+
+    pub(crate) fn present(
+        &mut self,
+        desktop: &mut DesktopWidget,
+        editing: bool,
+    ) -> std::io::Result<()> {
+        if self.draw() {
+            desktop.present(
+                self.frame.iter().map(|p| [p.blue, p.green, p.red, p.alpha]),
+                editing,
+            )?;
+        }
+        Ok(())
     }
 }
 
 struct Widgets {
-    window: Rc<MinimalSoftwareWindow>,
+    surface: Surface,
     component: ClockWindow,
-    size: PhysicalSize,
-    frame: Vec<PremultipliedRgbaColor>,
     minute: Option<(u16, u16, bool)>,
     date: Option<(u16, u16, u16, u16)>,
     second: Option<u16>,
@@ -34,21 +99,18 @@ struct Widgets {
 }
 
 impl Widgets {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        platform::set_platform(Box::new(ClockPlatform(window.clone())))?;
+    fn new(platform: &WidgetPlatform) -> Result<Self, Box<dyn Error>> {
+        let window = platform.prepare_window();
         let component = ClockWindow::new()?;
-        let size = PhysicalSize::new(
-            component.get_widget_width() as u32,
-            component.get_widget_height() as u32,
+        let surface = Surface::new(
+            window,
+            component.get_widget_width(),
+            component.get_widget_height(),
         );
-        window.set_size(size);
         component.show()?;
         Ok(Self {
-            window,
+            surface,
             component,
-            size,
-            frame: vec![PremultipliedRgbaColor::default(); (size.width * size.height) as usize],
             minute: None,
             date: None,
             second: None,
@@ -144,30 +206,24 @@ impl Widgets {
         }
     }
 
-    fn create_desktop_window(&self, saved: Option<Point>) -> std::io::Result<DesktopClock> {
-        DesktopClock::new(
-            self.size.width,
-            self.size.height,
+    fn create_desktop_window(&self, saved: Option<Point>) -> std::io::Result<DesktopWidget> {
+        DesktopWidget::new(
+            self.surface.size.width,
+            self.surface.size.height,
             self.inset(),
             saved,
-            self.buttons(),
+            Some(self.buttons()),
         )
     }
 
-    fn inset(&self) -> i32 {
-        self.component.get_desktop_inset() as i32
-    }
-
-    fn draw(&mut self) -> bool {
-        platform::update_timers_and_animations();
-        self.window.draw_if_needed(|renderer| {
-            renderer.render(&mut self.frame, self.size.width as usize);
-        })
+    fn inset(&self) -> Point {
+        let inset = self.component.get_desktop_inset() as i32;
+        Point { x: inset, y: inset }
     }
 
     fn update(
         &mut self,
-        desktop: &mut DesktopClock,
+        desktop: &mut DesktopWidget,
         tray: &Tray,
         prefs: ClockPreferences,
         timer: &mut Pomodoro,
@@ -178,26 +234,18 @@ impl Widgets {
         tray.schedule_clock(timer_delay.map_or(clock_delay, |delay| delay.min(clock_delay)))
     }
 
-    fn present(&mut self, desktop: &mut DesktopClock) -> std::io::Result<()> {
-        if self.draw() {
-            desktop.present(
-                self.frame
-                    .iter()
-                    .map(|pixel| [pixel.blue, pixel.green, pixel.red, pixel.alpha]),
-                self.component.get_editing(),
-            )?;
-        }
-        Ok(())
+    fn present(&mut self, desktop: &mut DesktopWidget) -> std::io::Result<()> {
+        self.surface.present(desktop, self.component.get_editing())
     }
 
     fn show(
         &mut self,
-        desktop: &mut DesktopClock,
+        desktop: &mut DesktopWidget,
         tray: &Tray,
         prefs: ClockPreferences,
         timer: &mut Pomodoro,
     ) -> std::io::Result<()> {
-        self.window.request_redraw();
+        self.surface.request_redraw();
         self.update(desktop, tray, prefs, timer)?;
         desktop.show(self.component.get_editing())
     }
@@ -223,17 +271,27 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         }
     };
     let tray = Tray::new()?;
-    let mut widgets = Widgets::new()?;
+    let platform = WidgetPlatform::install()?;
+    let mut widgets = Widgets::new(&platform)?;
+    let mut telemetry = TelemetryWidget::new(&platform)?;
     let mut timer = Pomodoro::default();
     let mut desktop = widgets.create_desktop_window(saved.map(|layout| layout.position))?;
+    let mut telemetry_desktop =
+        telemetry.create_desktop_window(saved.and_then(|layout| layout.telemetry_position))?;
     let mut layout = Layout {
         position: desktop.position()?,
         visible: saved.is_none_or(|layout| layout.visible),
         clock: saved.map_or_else(ClockPreferences::default, |layout| layout.clock),
+        telemetry_position: Some(telemetry_desktop.position()?),
+        telemetry_visible: saved.is_none_or(|layout| layout.telemetry_visible),
     };
     tray.set_clock_preferences(layout.clock);
+    tray.set_telemetry_visible(layout.telemetry_visible);
     if layout.visible {
         widgets.show(&mut desktop, &tray, layout.clock, &mut timer)?;
+    }
+    if layout.telemetry_visible {
+        telemetry.start(&mut telemetry_desktop, &tray)?;
     }
     if loaded.is_ok() && Some(layout) != saved {
         save_layout(path, layout);
@@ -253,26 +311,50 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 layout.visible = !layout.visible;
                 save_layout(path, layout);
             }
+            Event::ToggleTelemetry => {
+                if layout.telemetry_visible {
+                    telemetry.stop(&telemetry_desktop, &tray)?;
+                } else {
+                    telemetry.start(&mut telemetry_desktop, &tray)?;
+                }
+                layout.telemetry_visible = !layout.telemetry_visible;
+                tray.set_telemetry_visible(layout.telemetry_visible);
+                save_layout(path, layout);
+            }
             Event::ToggleEdit => {
                 editing = !editing;
                 desktop.set_editing(editing)?;
+                telemetry_desktop.set_editing(editing)?;
                 tray.set_editing(editing);
                 widgets.component.set_editing(editing);
+                telemetry.set_editing(editing);
                 if layout.visible {
                     widgets.present(&mut desktop)?;
                     if !editing {
                         desktop.show_buttons()?;
                     }
                 }
+                if layout.telemetry_visible {
+                    telemetry.present(&mut telemetry_desktop)?;
+                }
             }
             Event::ResetLayout => {
                 layout.position = desktop.place(None, widgets.inset())?;
+                layout.telemetry_position = Some(telemetry_desktop.place(None, telemetry.inset())?);
                 save_layout(path, layout);
             }
-            Event::DragEnded => {
+            Event::DragEnded(window) if desktop.owns(window) => {
                 let position = desktop.place(Some(desktop.position()?), widgets.inset())?;
                 if position != layout.position {
                     layout.position = position;
+                    save_layout(path, layout);
+                }
+            }
+            Event::DragEnded(window) if telemetry_desktop.owns(window) => {
+                let position = telemetry_desktop
+                    .place(Some(telemetry_desktop.position()?), telemetry.inset())?;
+                if Some(position) != layout.telemetry_position {
+                    layout.telemetry_position = Some(position);
                     save_layout(path, layout);
                 }
             }
@@ -302,19 +384,27 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             Event::Clock if layout.visible => {
                 widgets.update(&mut desktop, &tray, layout.clock, &mut timer)?
             }
+            Event::Telemetry => telemetry.update(&mut telemetry_desktop, &tray)?,
             Event::ShellChanged => {
                 desktop = widgets.create_desktop_window(Some(layout.position))?;
+                telemetry_desktop = telemetry.create_desktop_window(layout.telemetry_position)?;
                 desktop.set_editing(editing)?;
+                telemetry_desktop.set_editing(editing)?;
                 if layout.visible {
                     widgets.show(&mut desktop, &tray, layout.clock, &mut timer)?;
                 }
+                if layout.telemetry_visible {
+                    telemetry.show(&mut telemetry_desktop)?;
+                }
                 let position = desktop.position()?;
-                if position != layout.position {
+                let telemetry_position = Some(telemetry_desktop.position()?);
+                if position != layout.position || telemetry_position != layout.telemetry_position {
                     layout.position = position;
+                    layout.telemetry_position = telemetry_position;
                     save_layout(path, layout);
                 }
             }
-            Event::Clock | Event::ButtonReleased { .. } => {}
+            Event::Clock | Event::DragEnded(_) | Event::ButtonReleased { .. } => {}
         }
     }
 }
@@ -326,7 +416,9 @@ mod tests {
 
     #[test]
     fn renders_cards_and_only_repaints_for_visible_changes() {
-        let mut widgets = Widgets::new().unwrap();
+        let platform = WidgetPlatform::install().unwrap();
+        let mut widgets = Widgets::new(&platform).unwrap();
+        let _telemetry = TelemetryWidget::new(&platform).unwrap();
         let mut timer = Pomodoro::default();
         let now = Instant::now();
         let mut time = LocalTime {
@@ -350,13 +442,13 @@ mod tests {
         );
         assert_eq!(widgets.component.get_countdown().as_str(), "25:00");
         assert!(!widgets.component.get_show_seconds());
-        assert!(widgets.draw());
-        assert_eq!(widgets.frame[0].alpha, 0);
-        assert!(widgets.frame.iter().any(|pixel| pixel.alpha > 0));
+        assert!(widgets.surface.draw());
+        assert_eq!(widgets.surface.pixels()[0].alpha, 0);
+        assert!(widgets.surface.pixels().iter().any(|pixel| pixel.alpha > 0));
 
         time.second += 1;
         widgets.set_time(&time, prefs);
-        assert!(!widgets.draw());
+        assert!(!widgets.surface.draw());
 
         prefs.show_seconds = true;
         prefs.twelve_hour = true;
@@ -364,7 +456,7 @@ mod tests {
         assert_eq!(widgets.component.get_time().as_str(), "09:02");
         assert_eq!(widgets.component.get_period_label().as_str(), "PM");
         assert_eq!(widgets.component.get_seconds().as_str(), "08");
-        assert!(widgets.draw());
+        assert!(widgets.surface.draw());
 
         timer.toggle(now);
         let later = now + Duration::from_millis(1250);
@@ -389,10 +481,10 @@ mod tests {
         );
 
         widgets.component.set_editing(true);
-        assert!(widgets.draw());
-        assert!(widgets.frame[0].alpha > 0);
+        assert!(widgets.surface.draw());
+        assert!(widgets.surface.pixels()[0].alpha > 0);
         widgets.component.set_editing(false);
-        assert!(widgets.draw());
-        assert_eq!(widgets.frame[0].alpha, 0);
+        assert!(widgets.surface.draw());
+        assert_eq!(widgets.surface.pixels()[0].alpha, 0);
     }
 }

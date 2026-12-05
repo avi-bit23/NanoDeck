@@ -6,6 +6,8 @@ rust-version = "1.92"
 
 [target.'cfg(windows)'.dependencies]
 slint = { version = "=1.18.1", default-features = false, features = ["compat-1-2", "renderer-software", "std"] }
+sysinfo = { version = "=0.38.4", default-features = false, features = ["system"] }
+windows = { version = "=0.62.2", default-features = false, features = ["Win32_System_Power"] }
 
 [profile.release]
 lto = "thin"

@@ -1,6 +1,6 @@
 # NanoDeck
 
-NanoDeck puts a local clock and a 25-minute Pomodoro timer on the Windows desktop. Both cards start in the upper-right corner and use Slint's software renderer.
+NanoDeck puts a local clock, a 25-minute Pomodoro timer, and a System Telemetry widget on the Windows desktop. The cards start in the upper-right corner and use Slint's software renderer.
 
 ## Run
 
@@ -12,20 +12,34 @@ cargo run --release
 
 You can also run a previously built release directly with `.\target\release\NanoDeck.exe`. If Windows places the tray icon in the notification-area overflow, open **Show hidden icons**.
 
-## Clock, Pomodoro, and layout
+## Widgets and layout
 
 - The clock defaults to 24-hour time with a day and date stamp. In the **NanoDeck** tray menu, toggle **12-hour clock** to add AM/PM and **Show seconds** to reveal the seconds pill.
 - Click **Start** to begin a 25-minute session, **Pause** to hold it, and **Start** to resume it. **Reset** returns to 25:00. A finished session shows 00:00 until you start again or reset.
-- Use **Edit Layout** and drag anywhere on the cards to move them together. The position saves when you release the mouse. Turn off **Edit Layout** to enable the Pomodoro buttons and let clicks on the rest of the cards reach the desktop.
-- **Show/Hide** saves whether both cards are visible. A running Pomodoro keeps counting while hidden. **Reset Layout** places both cards at their default position on the primary monitor.
+- **System Telemetry** shows CPU load, RAM used and total in GB, and battery charge when Windows reports it. CPU and RAM turn orange above 85% utilization. Battery turns orange when Windows reports low or critical charge. The CPU value appears after the first two-second sampling interval.
+- **Show/Hide** controls the clock and Pomodoro together. A running Pomodoro keeps counting while hidden. **Show System Telemetry** and **Hide System Telemetry** control telemetry independently. Hiding it stops telemetry polling.
+- In **Edit Layout**, drag the telemetry card or the clock and Pomodoro pair. Each position saves when you release the mouse. Turn off **Edit Layout** to enable the Pomodoro buttons and pass other clicks through to the desktop. **Reset Layout** restores the default positions on the primary monitor.
 
-NanoDeck stores desktop coordinates (`x` and `y`), visibility (`visible`), clock format (`clock_12h`), and seconds visibility (`show_seconds`) in `%APPDATA%\NanoDeck\config.toml`. Existing configs without clock preferences use the defaults. A missing or invalid file restores the defaults. On startup, an off-screen position is clamped to the nearest monitor's work area.
+NanoDeck stores desktop coordinates and visibility in `%APPDATA%\NanoDeck\config.toml`. The clock and Pomodoro use `x`, `y`, and `visible`. System Telemetry uses `telemetry_x`, `telemetry_y`, and `telemetry_visible`. The same file stores `clock_12h` and `show_seconds`. Older configs use defaults for any missing preferences. A missing or invalid file restores the defaults. On startup, an off-screen position is clamped to the nearest monitor's work area.
+
+Telemetry refreshes CPU usage and physical RAM only. On Windows, `sysinfo` reserves an empty process map at startup. NanoDeck never enumerates processes or fills that map.
 
 ## Windows checks
 
 - Cover the cards with a normal app window. Press **Win+D** to expose the cards, then press it again to restore the covering window.
-- With the cards exposed, click **Start** or **Reset**. Click elsewhere on the cards to check that the desktop still receives the click. In **Edit Layout**, drag the cards by either card.
-- Check the taskbar and **Alt+Tab** with the cards visible and hidden. Toggle visibility and clock options, then quit and reopen NanoDeck to verify the saved settings.
+- With the cards exposed, click **Start** or **Reset**. Click anywhere on telemetry or outside the Pomodoro buttons to check that the desktop receives the click. In **Edit Layout**, drag telemetry independently from the clock and Pomodoro pair.
+- Check the taskbar and **Alt+Tab** with the cards visible and hidden. Toggle each widget and change clock options, then quit and reopen NanoDeck to verify the saved settings.
+
+## Milestone 3 performance
+
+The Windows release build used Slint's software renderer and Rust 1.100.0 on `x86_64-pc-windows-gnu`. System Telemetry, the clock, and Pomodoro were visible. The clock seconds pill was hidden, and Pomodoro was ready at 25:00.
+
+| Metric | Measured | Budget |
+| --- | ---: | ---: |
+| Idle CPU over 63.184 seconds | 0.099% of one logical CPU | < 0.5% |
+| Peak private working set | 6.943 MB (6,942,720 bytes) | < 40 MB |
+
+Process CPU time increased by 0.0625 seconds over the sample. Private working set is the peak of 61 one-second samples from Windows' **Working Set - Private** process counter.
 
 ## Milestone 2 performance
 
