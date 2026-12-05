@@ -435,21 +435,7 @@ impl DesktopWidget {
     pub fn show(&self, editing: bool) -> io::Result<()> {
         // Win+D raises the shell desktop. Place the popup immediately above it so a tray
         // toggle works in that state and the owner moves the clock when the desktop changes.
-        // SAFETY: User32 only inspects the desktop and its preceding window here.
-        let (after, flags) = unsafe {
-            let previous = GetWindow(self.desktop, GW_HWNDPREV);
-            if previous == self.window {
-                (null_mut(), SWP_SHOWWINDOW | SWP_NOZORDER)
-            } else if previous.is_null()
-                || GetWindowLongW(previous, GWL_EXSTYLE) & WS_EX_TOPMOST != 0
-            {
-                // HWND_TOP keeps a non-topmost window below the topmost band.
-                (null_mut(), SWP_SHOWWINDOW)
-            } else {
-                (previous, SWP_SHOWWINDOW)
-            }
-        };
-        set_visibility(self.window, after, flags)?;
+        show_above(self.window, self.desktop)?;
         if !editing {
             self.show_buttons()?;
         }
@@ -466,7 +452,9 @@ impl DesktopWidget {
         if let Some(buttons) = &self.buttons
             && buttons.enabled
         {
-            set_visibility(buttons.window, null_mut(), SWP_SHOWWINDOW | SWP_NOZORDER)?;
+            // An owned popup can sit above intervening windows. Keep the input and
+            // visual layers adjacent so another application covers them together.
+            show_above(buttons.window, self.window)?;
         }
         Ok(())
     }
@@ -478,6 +466,22 @@ impl DesktopWidget {
         }
         Ok(())
     }
+}
+
+fn show_above(window: Hwnd, owner: Hwnd) -> io::Result<()> {
+    // SAFETY: User32 only inspects the owner and its preceding window here.
+    let (after, flags) = unsafe {
+        let previous = GetWindow(owner, GW_HWNDPREV);
+        if previous == window {
+            (null_mut(), SWP_SHOWWINDOW | SWP_NOZORDER)
+        } else if previous.is_null() || GetWindowLongW(previous, GWL_EXSTYLE) & WS_EX_TOPMOST != 0 {
+            // HWND_TOP keeps a non-topmost window below the topmost band.
+            (null_mut(), SWP_SHOWWINDOW)
+        } else {
+            (previous, SWP_SHOWWINDOW)
+        }
+    };
+    set_visibility(window, after, flags)
 }
 
 fn set_visibility(window: Hwnd, after: Hwnd, flags: u32) -> io::Result<()> {

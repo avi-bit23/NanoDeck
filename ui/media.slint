@@ -1,26 +1,34 @@
 import { Theme } from "theme.slint";
-import { Card, LayoutOutline } from "card.slint";
+import { Digits, LayoutOutline } from "card.slint";
+
+component Glyph inherits Path {
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: Theme.primary-text;
+}
+
+component Note inherits Glyph {
+    commands: "M9 5 L20 2 V15 C20 20 13 21 13 17 C13 15 15 14 18 14 V6 L11 8 V18 C11 23 4 24 4 20 C4 18 6 17 9 17 Z";
+    fill: Theme.media-secondary-text;
+}
 
 component MediaButton inherits Rectangle {
     in property <string> label;
     in property <string> icon;
-    in property <brush> fill: Theme.elevated-pill;
+    in property <bool> featured;
 
-    width: Theme.media-button-width;
-    height: Theme.button-height;
-    border-radius: Theme.button-radius;
-    background: root.fill;
+    width: root.featured ? Theme.media-play-button-size : Theme.media-button-size;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: root.featured ? Theme.media-play-surface : Theme.transparent;
     accessible-role: button;
     accessible-label: root.label;
 
-    Path {
+    Glyph {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: Theme.media-icon-size;
-        height: Theme.media-icon-size;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        fill: Theme.primary-text;
+        width: root.featured ? Theme.media-play-icon-size : Theme.media-icon-size;
+        height: self.width;
         commands: root.icon;
     }
 }
@@ -31,15 +39,31 @@ export component MediaWindow inherits Window {
     in property <bool> has-session;
     in property <bool> playing;
     in property <bool> editing;
+    in property <image> artwork;
+    in property <image> glass-image;
+    in property <image> source-icon;
+    in property <bool> has-artwork;
+    in property <bool> has-source-icon;
+    in property <bool> has-timeline;
+    in property <float> progress;
+    in property <string> elapsed;
+    in property <string> remaining;
 
-    out property <length> widget-width: Theme.card-width;
-    out property <length> widget-height: 2 * Theme.card-padding + 2 * Theme.pill-height + Theme.card-gap + Theme.button-height;
-    out property <length> button-top: root.widget-height - Theme.card-padding - Theme.button-height;
-    out property <length> button-height: Theme.button-height;
-    out property <length> button-width: Theme.media-button-width;
-    out property <length> previous-left: Theme.card-padding;
-    out property <length> play-pause-left: root.previous-left + Theme.media-button-width + Theme.card-gap;
-    out property <length> next-left: root.play-pause-left + Theme.media-button-width + Theme.card-gap;
+    out property <length> widget-width: Theme.media-width;
+    out property <length> widget-height: Theme.media-height;
+    out property <length> art-radius: Theme.media-art-radius;
+    out property <length> glass-radius: Theme.media-radius;
+    out property <color> glass-highlight: Theme.glass-highlight;
+    out property <color> glass-surface: Theme.glass-surface;
+    out property <color> glass-base: Theme.glass-base;
+    out property <float> glass-highlight-stop: Theme.glass-highlight-stop;
+    out property <length> side-size: Theme.media-button-size;
+    out property <length> play-size: Theme.media-play-button-size;
+    out property <length> play-top: root.widget-height - Theme.card-padding - root.play-size;
+    out property <length> side-top: root.play-top + (root.play-size - root.side-size) / 2;
+    out property <length> previous-left: root.play-pause-left - Theme.media-button-gap - root.side-size;
+    out property <length> play-pause-left: (root.widget-width - root.play-size) / 2;
+    out property <length> next-left: root.play-pause-left + root.play-size + Theme.media-button-gap;
 
     title: "NanoDeck";
     width: root.widget-width;
@@ -49,55 +73,157 @@ export component MediaWindow inherits Window {
     default-font-family: Theme.label-font-family;
     default-font-size: Theme.label-font-size;
 
-    Card {
-        width: root.widget-width;
-        height: root.widget-height;
+    Image {
+        source: root.glass-image;
+        width: parent.width;
+        height: parent.height;
+    }
 
-        Text {
-            x: Theme.card-padding;
-            y: root.has-session ? Theme.card-padding : (parent.height - self.height) / 2;
-            width: parent.width - 2 * Theme.card-padding;
-            height: Theme.pill-height;
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-color: Theme.glass-border;
+        border-width: Theme.card-border-width;
+        border-radius: Theme.media-radius;
+
+        if !root.has-session: Text {
+            width: parent.width;
+            height: parent.height;
+            horizontal-alignment: center;
+            vertical-alignment: center;
             font-size: Theme.media-title-font-size;
             font-weight: 600;
-            color: root.has-session ? Theme.primary-text : Theme.muted-text;
-            text: !root.has-session ? "Nothing playing" : root.track-title == "" ? "Unknown track" : root.track-title;
-            wrap: no-wrap;
-            overflow: elide;
-            vertical-alignment: center;
+            color: Theme.media-secondary-text;
+            text: "Nothing playing";
         }
 
-        if root.has-session: Text {
+        if root.has-session: Rectangle {
             x: Theme.card-padding;
-            y: Theme.card-padding + Theme.pill-height;
-            width: parent.width - 2 * Theme.card-padding;
-            height: Theme.pill-height;
-            color: Theme.muted-text;
-            text: root.artist;
-            wrap: no-wrap;
-            overflow: elide;
-            vertical-alignment: center;
+            y: Theme.card-padding;
+            width: Theme.media-art-size;
+            height: self.width;
+            border-radius: Theme.media-art-radius;
+            background: Theme.media-art-surface;
+
+            if root.has-artwork: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.artwork;
+            }
+            if !root.has-artwork: Note {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: Theme.media-badge-size;
+                height: self.width;
+            }
         }
 
-        // The shared native button layer handles mouse clicks in these bounds.
+        if root.has-session: Rectangle {
+            x: Theme.card-padding + Theme.media-art-size + Theme.media-header-gap;
+            y: Theme.card-padding + (Theme.media-art-size - self.height) / 2;
+            width: parent.width - self.x - Theme.card-padding - Theme.media-badge-size - Theme.media-header-gap;
+            height: Theme.media-title-height + Theme.media-artist-height;
+
+            Text {
+                y: 0px;
+                width: parent.width;
+                height: Theme.media-title-height;
+                font-size: Theme.media-title-font-size;
+                font-weight: 600;
+                color: Theme.primary-text;
+                text: root.track-title == "" ? "Unknown track" : root.track-title;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            Text {
+                y: Theme.media-title-height;
+                width: parent.width;
+                height: Theme.media-artist-height;
+                color: Theme.media-secondary-text;
+                text: root.artist;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.has-session: Rectangle {
+            x: parent.width - Theme.card-padding - self.width;
+            y: Theme.card-padding;
+            width: Theme.media-badge-size;
+            height: self.width;
+            border-radius: Theme.media-badge-radius;
+            background: root.has-source-icon ? Theme.transparent : Theme.media-art-surface;
+
+            if root.has-source-icon: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.source-icon;
+                image-fit: contain;
+            }
+            if !root.has-source-icon: Note {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: Theme.media-icon-size;
+                height: self.width;
+            }
+        }
+
+        if root.has-session && root.has-timeline: Rectangle {
+            x: Theme.card-padding;
+            y: Theme.card-padding + Theme.media-art-size + Theme.media-timeline-gap;
+            width: parent.width - 2 * Theme.card-padding;
+            height: Theme.media-progress-height + Theme.media-time-gap + Theme.media-time-height;
+
+            Rectangle {
+                y: 0px;
+                width: parent.width;
+                height: Theme.media-progress-height;
+                border-radius: self.height / 2;
+                background: Theme.media-progress-track;
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * root.progress;
+                    height: parent.height;
+                    border-radius: self.height / 2;
+                    background: Theme.media-progress-fill;
+                }
+            }
+            Digits {
+                y: Theme.media-progress-height + Theme.media-time-gap;
+                width: parent.width;
+                height: Theme.media-time-height;
+                color: Theme.media-secondary-text;
+                font-size: Theme.media-time-font-size;
+                text: root.elapsed;
+            }
+            Digits {
+                y: Theme.media-progress-height + Theme.media-time-gap;
+                width: parent.width;
+                height: Theme.media-time-height;
+                horizontal-alignment: right;
+                color: Theme.media-secondary-text;
+                font-size: Theme.media-time-font-size;
+                text: root.remaining;
+            }
+        }
+
+        // The native input layer uses the same bounds as these buttons.
         if root.has-session: MediaButton {
             x: root.previous-left;
-            y: root.button-top;
+            y: root.side-top;
             label: "Previous";
             icon: "M5 5 H8 V19 H5 Z M19 5 L8 12 L19 19 Z";
         }
-
         if root.has-session: MediaButton {
             x: root.play-pause-left;
-            y: root.button-top;
+            y: root.play-top;
             label: root.playing ? "Pause" : "Play";
-            fill: Theme.accent-violet;
+            featured: true;
             icon: root.playing ? "M6 4 H10 V20 H6 Z M14 4 H18 V20 H14 Z" : "M7 4 L20 12 L7 20 Z";
         }
-
         if root.has-session: MediaButton {
             x: root.next-left;
-            y: root.button-top;
+            y: root.side-top;
             label: "Next";
             icon: "M16 5 H19 V19 H16 Z M5 5 L16 12 L5 19 Z";
         }
