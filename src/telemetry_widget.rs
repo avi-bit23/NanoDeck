@@ -41,7 +41,7 @@ impl TelemetryWidget {
             self.surface.size.height,
             self.inset(),
             saved,
-            None,
+            &[],
         )
     }
 
@@ -147,7 +147,7 @@ mod tests {
 
     #[test]
     fn paints_only_for_display_changes_and_collapses_the_battery_row() {
-        let platform = WidgetPlatform::install().unwrap();
+        let platform = WidgetPlatform::install(None).unwrap();
         let mut widget = TelemetryWidget::new(&platform).unwrap();
         let collapsed_height = widget.component.get_card_height();
         assert_eq!(widget.component.get_cpu().value.as_str(), "—");

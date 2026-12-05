@@ -4,6 +4,9 @@ use std::ffi::c_void;
 use std::io;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
+use std::sync::mpsc::{self, Receiver, Sender};
+
+use slint::{EventLoopError, platform::EventLoopProxy};
 
 use crate::win32::{Hwnd, Point, Rect, error, instance};
 
@@ -46,6 +49,7 @@ const MENU_RESET: usize = 4;
 const MENU_CLOCK_12H: usize = 5;
 const MENU_SECONDS: usize = 6;
 const MENU_TELEMETRY: usize = 7;
+const MENU_MEDIA: usize = 8;
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
@@ -53,12 +57,14 @@ thread_local! {
     static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
     static EDITING: Cell<bool> = const { Cell::new(false) };
     static TELEMETRY_VISIBLE: Cell<bool> = const { Cell::new(true) };
+    static MEDIA_VISIBLE: Cell<bool> = const { Cell::new(true) };
     static CLOCK_PREFERENCES: Cell<crate::layout::ClockPreferences> = Cell::new(crate::layout::ClockPreferences::default());
 }
 
 pub enum Event {
     Toggle,
     ToggleTelemetry,
+    ToggleMedia,
     Quit,
     Clock,
     Telemetry,
@@ -68,13 +74,57 @@ pub enum Event {
     DragEnded(Hwnd),
     ToggleTwelveHour,
     ToggleSeconds,
-    ButtonReleased { start: Point, end: Point },
+    ButtonReleased {
+        window: Hwnd,
+        start: Point,
+        end: Point,
+    },
+    Invoke(Box<dyn FnOnce() + Send>),
+}
+
+enum LoopRequest {
+    Invoke(Box<dyn FnOnce() + Send>),
+    Quit,
+}
+
+#[derive(Clone)]
+pub struct TrayProxy {
+    window: usize,
+    sender: Sender<LoopRequest>,
+}
+
+impl TrayProxy {
+    fn post(&self, request: LoopRequest) -> Result<(), EventLoopError> {
+        self.sender
+            .send(request)
+            .map_err(|_| EventLoopError::EventLoopTerminated)?;
+        // SAFETY: PostMessageW is thread-safe. This carries no pointers or owned payload.
+        if unsafe { PostMessageW(self.window as Hwnd, WM_NULL, 0, 0) } == 0 {
+            return Err(EventLoopError::EventLoopTerminated);
+        }
+        Ok(())
+    }
+}
+
+impl EventLoopProxy for TrayProxy {
+    fn quit_event_loop(&self) -> Result<(), EventLoopError> {
+        self.post(LoopRequest::Quit)
+    }
+
+    fn invoke_from_event_loop(
+        &self,
+        callback: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), EventLoopError> {
+        self.post(LoopRequest::Invoke(callback))
+    }
 }
 
 pub struct Tray {
     window: Hwnd,
     module: *mut c_void,
     class: u16,
+    requests: Receiver<LoopRequest>,
+    proxy: TrayProxy,
 }
 
 impl Tray {
@@ -133,10 +183,16 @@ impl Tray {
             return Err(failure);
         }
 
+        let (sender, requests) = mpsc::channel();
         let tray = Self {
             window,
             module,
             class,
+            requests,
+            proxy: TrayProxy {
+                window: window as usize,
+                sender,
+            },
         };
         register_icon(window)?;
         Ok(tray)
@@ -148,6 +204,12 @@ impl Tray {
         loop {
             if let Some(event) = EVENTS.with_borrow_mut(VecDeque::pop_front) {
                 return Ok(event);
+            }
+            if let Ok(request) = self.requests.try_recv() {
+                return Ok(match request {
+                    LoopRequest::Invoke(callback) => Event::Invoke(callback),
+                    LoopRequest::Quit => Event::Quit,
+                });
             }
 
             // SAFETY: Message is writable, and the null HWND selects the whole UI thread.
@@ -191,6 +253,14 @@ impl Tray {
 
     pub fn set_telemetry_visible(&self, visible: bool) {
         TELEMETRY_VISIBLE.set(visible);
+    }
+
+    pub fn set_media_visible(&self, visible: bool) {
+        MEDIA_VISIBLE.set(visible);
+    }
+
+    pub fn proxy(&self) -> TrayProxy {
+        self.proxy.clone()
     }
 
     pub fn set_editing(&self, editing: bool) {
@@ -304,6 +374,11 @@ fn show_menu(window: Hwnd) {
     } else {
         "Show System Telemetry"
     });
+    let media = wide(if MEDIA_VISIBLE.get() {
+        "Hide Now Playing"
+    } else {
+        "Show Now Playing"
+    });
     let edit = wide("Edit Layout");
     let reset = wide("Reset Layout");
     let quit = wide("Quit");
@@ -331,6 +406,7 @@ fn show_menu(window: Hwnd) {
     let populated = unsafe {
         AppendMenuW(menu, 0, MENU_TOGGLE, toggle.as_ptr()) != 0
             && AppendMenuW(menu, 0, MENU_TELEMETRY, telemetry.as_ptr()) != 0
+            && AppendMenuW(menu, 0, MENU_MEDIA, media.as_ptr()) != 0
             && AppendMenuW(menu, edit_flags, MENU_EDIT, edit.as_ptr()) != 0
             && AppendMenuW(menu, 0, MENU_RESET, reset.as_ptr()) != 0
             && AppendMenuW(
@@ -366,6 +442,7 @@ fn show_menu(window: Hwnd) {
     let event = match selected {
         MENU_TOGGLE => Some(Event::Toggle),
         MENU_TELEMETRY => Some(Event::ToggleTelemetry),
+        MENU_MEDIA => Some(Event::ToggleMedia),
         MENU_EDIT => Some(Event::ToggleEdit),
         MENU_RESET => Some(Event::ResetLayout),
         MENU_CLOCK_12H => Some(Event::ToggleTwelveHour),

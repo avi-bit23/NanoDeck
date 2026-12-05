@@ -20,6 +20,10 @@ export global Theme {
     out property <length> telemetry-heading-height: 22px;
     out property <length> telemetry-row-height: 28px;
     out property <length> telemetry-bar-height: 5px;
+    out property <length> telemetry-height: 2 * card-padding + telemetry-heading-height + 3 * (telemetry-row-height + card-gap);
+    out property <length> media-title-font-size: 16px;
+    out property <length> media-icon-size: 18px;
+    out property <length> media-button-width: (card-width - 2 * card-padding - 2 * card-gap) / 3;
     out property <length> clock-font-size: 44px;
     out property <length> timer-font-size: 36px;
     out property <length> label-font-size: 14px;

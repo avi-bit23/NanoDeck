@@ -179,34 +179,14 @@ pub struct DesktopWidget {
 struct ButtonLayer {
     window: Hwnd,
     bitmap: Bitmap,
-    areas: ButtonAreas,
+    areas: Box<[Rect]>,
+    enabled: bool,
 }
 
-#[derive(Clone, Copy)]
-pub struct ButtonAreas {
-    pub toggle: Rect,
-    pub reset: Rect,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Button {
-    Toggle,
-    Reset,
-}
-
-impl ButtonAreas {
-    pub fn action_at(self, point: Point) -> Option<Button> {
-        let contains = |rect: Rect| {
-            (rect.left..rect.right).contains(&point.x) && (rect.top..rect.bottom).contains(&point.y)
-        };
-        if contains(self.toggle) {
-            Some(Button::Toggle)
-        } else if contains(self.reset) {
-            Some(Button::Reset)
-        } else {
-            None
-        }
-    }
+pub fn button_at(areas: &[Rect], point: Point) -> Option<usize> {
+    areas.iter().position(|rect| {
+        (rect.left..rect.right).contains(&point.x) && (rect.top..rect.bottom).contains(&point.y)
+    })
 }
 
 impl DesktopWidget {
@@ -215,7 +195,7 @@ impl DesktopWidget {
         height: u32,
         inset: Point,
         saved: Option<Point>,
-        buttons: Option<ButtonAreas>,
+        buttons: &[Rect],
     ) -> io::Result<Self> {
         let dimensions_error =
             || io::Error::new(io::ErrorKind::InvalidInput, "Invalid widget size");
@@ -249,7 +229,7 @@ impl DesktopWidget {
             buttons: None,
             size,
         };
-        if let Some(areas) = buttons {
+        if !buttons.is_empty() {
             let bitmap = Bitmap::new(&widget.size, pixel_count)?;
             let window = create_widget_window(
                 window,
@@ -262,7 +242,8 @@ impl DesktopWidget {
             widget.buttons = Some(ButtonLayer {
                 window,
                 bitmap,
-                areas,
+                areas: buttons.into(),
+                enabled: true,
             });
         }
         Ok(widget)
@@ -270,6 +251,32 @@ impl DesktopWidget {
 
     pub fn owns(&self, window: Hwnd) -> bool {
         self.window == window
+    }
+
+    pub fn button_click(&self, window: Hwnd, start: Point, end: Point) -> Option<usize> {
+        let buttons = self
+            .buttons
+            .as_ref()
+            .filter(|buttons| buttons.window == window && buttons.enabled)?;
+        button_at(&buttons.areas, start)
+            .filter(|&button| button_at(&buttons.areas, end) == Some(button))
+    }
+
+    pub fn set_buttons_enabled(&mut self, enabled: bool) -> io::Result<bool> {
+        if self
+            .buttons
+            .as_ref()
+            .is_none_or(|buttons| buttons.enabled == enabled)
+        {
+            return Ok(false);
+        }
+        if !enabled {
+            self.hide_buttons()?;
+        }
+        if let Some(buttons) = &mut self.buttons {
+            buttons.enabled = enabled;
+        }
+        Ok(true)
     }
 
     pub fn position(&self) -> io::Result<Point> {
@@ -344,10 +351,13 @@ impl DesktopWidget {
         for (target, pixel) in visual.iter_mut().zip(pixels) {
             *target = pixel;
         }
-        if !editing && let Some(buttons) = &mut self.buttons {
+        if !editing
+            && let Some(buttons) = &mut self.buttons
+            && buttons.enabled
+        {
             let input = buttons.bitmap.pixels_mut();
             let width = self.size.width as usize;
-            for rect in [buttons.areas.toggle, buttons.areas.reset] {
+            for rect in &buttons.areas {
                 for y in rect.top as usize..rect.bottom as usize {
                     let range = y * width + rect.left as usize..y * width + rect.right as usize;
                     input[range.clone()].copy_from_slice(&visual[range.clone()]);
@@ -356,7 +366,10 @@ impl DesktopWidget {
             }
         }
         self.update_layer(self.window, &self.bitmap, null())?;
-        if !editing && let Some(buttons) = &self.buttons {
+        if !editing
+            && let Some(buttons) = &self.buttons
+            && buttons.enabled
+        {
             let position = self.position()?;
             self.update_layer(buttons.window, &buttons.bitmap, &position)?;
         }
@@ -429,7 +442,9 @@ impl DesktopWidget {
     }
 
     pub fn show_buttons(&self) -> io::Result<()> {
-        if let Some(buttons) = &self.buttons {
+        if let Some(buttons) = &self.buttons
+            && buttons.enabled
+        {
             set_visibility(buttons.window, null_mut(), SWP_SHOWWINDOW | SWP_NOZORDER)?;
         }
         Ok(())
@@ -680,6 +695,7 @@ extern "system" fn buttons_proc(
                 queue_event(
                     window,
                     Event::ButtonReleased {
+                        window,
                         start,
                         end: client_point(lparam),
                     },

@@ -3,40 +3,53 @@ use std::{cell::Cell, error::Error, path::Path, rc::Rc, time::Instant};
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
 };
-use slint::platform::{Platform, WindowAdapter};
+use slint::platform::{EventLoopProxy, Platform, WindowAdapter};
 use slint::{ComponentHandle, PhysicalSize, PlatformError, platform};
 
-use crate::desktop::{Button, ButtonAreas, DesktopWidget};
+use crate::desktop::DesktopWidget;
 use crate::layout::{ClockPreferences, Layout};
+use crate::media_widget::MediaWidget;
 use crate::pomodoro::Pomodoro;
 use crate::telemetry_widget::TelemetryWidget;
-use crate::tray::{Event, Tray};
+use crate::tray::{Event, Tray, TrayProxy};
 use crate::win32::{LocalTime, Point, Rect};
 
 slint::slint! { export { ClockWindow } from "../ui/clock.slint"; }
 
-#[derive(Clone, Default)]
-pub(crate) struct WidgetPlatform(Rc<Cell<Option<Rc<MinimalSoftwareWindow>>>>);
+#[derive(Clone)]
+pub(crate) struct WidgetPlatform {
+    next_window: Rc<Cell<Option<Rc<MinimalSoftwareWindow>>>>,
+    proxy: Option<TrayProxy>,
+}
 
 impl Platform for WidgetPlatform {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
-        self.0
+        self.next_window
             .take()
             .map(|window| window as Rc<dyn WindowAdapter>)
             .ok_or_else(|| PlatformError::Other("No NanoDeck software window prepared".into()))
     }
+
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
+        self.proxy
+            .clone()
+            .map(|proxy| Box::new(proxy) as Box<dyn EventLoopProxy>)
+    }
 }
 
 impl WidgetPlatform {
-    pub(crate) fn install() -> Result<Self, platform::SetPlatformError> {
-        let platform = Self::default();
+    pub(crate) fn install(proxy: Option<TrayProxy>) -> Result<Self, platform::SetPlatformError> {
+        let platform = Self {
+            next_window: Rc::default(),
+            proxy,
+        };
         platform::set_platform(Box::new(platform.clone()))?;
         Ok(platform)
     }
 
     pub(crate) fn prepare_window(&self) -> Rc<MinimalSoftwareWindow> {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        self.0.set(Some(window.clone()));
+        self.next_window.set(Some(window.clone()));
         window
     }
 }
@@ -190,7 +203,7 @@ impl Widgets {
         })
     }
 
-    fn buttons(&self) -> ButtonAreas {
+    fn buttons(&self) -> [Rect; 2] {
         let top = self.component.get_button_top() as i32;
         let width = self.component.get_button_width() as i32;
         let bottom = top + self.component.get_button_height() as i32;
@@ -200,10 +213,10 @@ impl Widgets {
             top,
             bottom,
         };
-        ButtonAreas {
-            toggle: bounds(self.component.get_toggle_left() as i32),
-            reset: bounds(self.component.get_reset_left() as i32),
-        }
+        [
+            bounds(self.component.get_toggle_left() as i32),
+            bounds(self.component.get_reset_left() as i32),
+        ]
     }
 
     fn create_desktop_window(&self, saved: Option<Point>) -> std::io::Result<DesktopWidget> {
@@ -212,7 +225,7 @@ impl Widgets {
             self.surface.size.height,
             self.inset(),
             saved,
-            Some(self.buttons()),
+            &self.buttons(),
         )
     }
 
@@ -271,27 +284,36 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         }
     };
     let tray = Tray::new()?;
-    let platform = WidgetPlatform::install()?;
+    let platform = WidgetPlatform::install(Some(tray.proxy()))?;
     let mut widgets = Widgets::new(&platform)?;
     let mut telemetry = TelemetryWidget::new(&platform)?;
+    let mut media = MediaWidget::new(&platform)?;
     let mut timer = Pomodoro::default();
     let mut desktop = widgets.create_desktop_window(saved.map(|layout| layout.position))?;
     let mut telemetry_desktop =
         telemetry.create_desktop_window(saved.and_then(|layout| layout.telemetry_position))?;
+    let mut media_desktop =
+        media.create_desktop_window(saved.and_then(|layout| layout.media_position))?;
     let mut layout = Layout {
         position: desktop.position()?,
         visible: saved.is_none_or(|layout| layout.visible),
         clock: saved.map_or_else(ClockPreferences::default, |layout| layout.clock),
         telemetry_position: Some(telemetry_desktop.position()?),
         telemetry_visible: saved.is_none_or(|layout| layout.telemetry_visible),
+        media_position: Some(media_desktop.position()?),
+        media_visible: saved.is_none_or(|layout| layout.media_visible),
     };
     tray.set_clock_preferences(layout.clock);
     tray.set_telemetry_visible(layout.telemetry_visible);
+    tray.set_media_visible(layout.media_visible);
     if layout.visible {
         widgets.show(&mut desktop, &tray, layout.clock, &mut timer)?;
     }
     if layout.telemetry_visible {
         telemetry.start(&mut telemetry_desktop, &tray)?;
+    }
+    if layout.media_visible {
+        media.start(&mut media_desktop)?;
     }
     if loaded.is_ok() && Some(layout) != saved {
         save_layout(path, layout);
@@ -321,13 +343,25 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 tray.set_telemetry_visible(layout.telemetry_visible);
                 save_layout(path, layout);
             }
+            Event::ToggleMedia => {
+                if layout.media_visible {
+                    media.stop(&media_desktop)?;
+                } else {
+                    media.start(&mut media_desktop)?;
+                }
+                layout.media_visible = !layout.media_visible;
+                tray.set_media_visible(layout.media_visible);
+                save_layout(path, layout);
+            }
             Event::ToggleEdit => {
                 editing = !editing;
                 desktop.set_editing(editing)?;
                 telemetry_desktop.set_editing(editing)?;
+                media_desktop.set_editing(editing)?;
                 tray.set_editing(editing);
                 widgets.component.set_editing(editing);
                 telemetry.set_editing(editing);
+                media.set_editing(editing);
                 if layout.visible {
                     widgets.present(&mut desktop)?;
                     if !editing {
@@ -337,10 +371,17 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 if layout.telemetry_visible {
                     telemetry.present(&mut telemetry_desktop)?;
                 }
+                if layout.media_visible {
+                    media.present(&mut media_desktop)?;
+                    if !editing {
+                        media_desktop.show_buttons()?;
+                    }
+                }
             }
             Event::ResetLayout => {
                 layout.position = desktop.place(None, widgets.inset())?;
                 layout.telemetry_position = Some(telemetry_desktop.place(None, telemetry.inset())?);
+                layout.media_position = Some(media_desktop.place(None, media.inset())?);
                 save_layout(path, layout);
             }
             Event::DragEnded(window) if desktop.owns(window) => {
@@ -358,6 +399,14 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     save_layout(path, layout);
                 }
             }
+            Event::DragEnded(window) if media_desktop.owns(window) => {
+                let position =
+                    media_desktop.place(Some(media_desktop.position()?), media.inset())?;
+                if Some(position) != layout.media_position {
+                    layout.media_position = Some(position);
+                    save_layout(path, layout);
+                }
+            }
             event @ (Event::ToggleTwelveHour | Event::ToggleSeconds) => {
                 match event {
                     Event::ToggleTwelveHour => layout.clock.twelve_hour = !layout.clock.twelve_hour,
@@ -369,16 +418,26 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     widgets.update(&mut desktop, &tray, layout.clock, &mut timer)?;
                 }
             }
-            Event::ButtonReleased { start, end } if layout.visible && !editing => {
-                let buttons = widgets.buttons();
-                let action = buttons.action_at(end);
-                if action == buttons.action_at(start) {
-                    match action {
-                        Some(Button::Toggle) => timer.toggle(Instant::now()),
-                        Some(Button::Reset) => timer.reset(),
-                        None => continue,
+            Event::ButtonReleased { window, start, end } if !editing => {
+                if layout.visible
+                    && let Some(button) = desktop.button_click(window, start, end)
+                {
+                    match button {
+                        0 => timer.toggle(Instant::now()),
+                        1 => timer.reset(),
+                        _ => continue,
                     }
                     widgets.update(&mut desktop, &tray, layout.clock, &mut timer)?;
+                } else if layout.media_visible
+                    && let Some(button) = media_desktop.button_click(window, start, end)
+                {
+                    media.control(button);
+                }
+            }
+            Event::Invoke(callback) => {
+                callback();
+                if layout.media_visible {
+                    media.present(&mut media_desktop)?;
                 }
             }
             Event::Clock if layout.visible => {
@@ -388,19 +447,29 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             Event::ShellChanged => {
                 desktop = widgets.create_desktop_window(Some(layout.position))?;
                 telemetry_desktop = telemetry.create_desktop_window(layout.telemetry_position)?;
+                media_desktop = media.create_desktop_window(layout.media_position)?;
                 desktop.set_editing(editing)?;
                 telemetry_desktop.set_editing(editing)?;
+                media_desktop.set_editing(editing)?;
                 if layout.visible {
                     widgets.show(&mut desktop, &tray, layout.clock, &mut timer)?;
                 }
                 if layout.telemetry_visible {
                     telemetry.show(&mut telemetry_desktop)?;
                 }
+                if layout.media_visible {
+                    media.show(&mut media_desktop)?;
+                }
                 let position = desktop.position()?;
                 let telemetry_position = Some(telemetry_desktop.position()?);
-                if position != layout.position || telemetry_position != layout.telemetry_position {
+                let media_position = Some(media_desktop.position()?);
+                if position != layout.position
+                    || telemetry_position != layout.telemetry_position
+                    || media_position != layout.media_position
+                {
                     layout.position = position;
                     layout.telemetry_position = telemetry_position;
+                    layout.media_position = media_position;
                     save_layout(path, layout);
                 }
             }
@@ -416,7 +485,7 @@ mod tests {
 
     #[test]
     fn renders_cards_and_only_repaints_for_visible_changes() {
-        let platform = WidgetPlatform::install().unwrap();
+        let platform = WidgetPlatform::install(None).unwrap();
         let mut widgets = Widgets::new(&platform).unwrap();
         let _telemetry = TelemetryWidget::new(&platform).unwrap();
         let mut timer = Pomodoro::default();
@@ -469,15 +538,18 @@ mod tests {
             x: rect.left,
             y: rect.top,
         };
-        assert!(buttons.action_at(point(buttons.toggle)) == Some(Button::Toggle));
-        assert!(buttons.action_at(point(buttons.reset)) == Some(Button::Reset));
+        use crate::desktop::button_at;
+        assert_eq!(button_at(&buttons, point(buttons[0])), Some(0));
+        assert_eq!(button_at(&buttons, point(buttons[1])), Some(1));
         assert!(
-            buttons
-                .action_at(Point {
-                    x: buttons.toggle.right,
-                    y: buttons.toggle.top
-                })
-                .is_none()
+            button_at(
+                &buttons,
+                Point {
+                    x: buttons[0].right,
+                    y: buttons[0].top
+                }
+            )
+            .is_none()
         );
 
         widgets.component.set_editing(true);

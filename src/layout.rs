@@ -14,6 +14,8 @@ pub struct Layout {
     pub clock: ClockPreferences,
     pub telemetry_position: Option<Point>,
     pub telemetry_visible: bool,
+    pub media_position: Option<Point>,
+    pub media_visible: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -64,13 +66,14 @@ impl Layout {
 
     fn to_toml(self) -> String {
         let mut config = format!(
-            "x = {}\ny = {}\nvisible = {}\nclock_12h = {}\nshow_seconds = {}\ntelemetry_visible = {}\n",
+            "x = {}\ny = {}\nvisible = {}\nclock_12h = {}\nshow_seconds = {}\ntelemetry_visible = {}\nmedia_visible = {}\n",
             self.position.x,
             self.position.y,
             self.visible,
             self.clock.twelve_hour,
             self.clock.show_seconds,
             self.telemetry_visible,
+            self.media_visible,
         );
         if let Some(position) = self.telemetry_position {
             use std::fmt::Write as _;
@@ -80,10 +83,18 @@ impl Layout {
                 position.x, position.y
             );
         }
+        if let Some(position) = self.media_position {
+            use std::fmt::Write as _;
+            let _ = write!(
+                config,
+                "media_x = {}\nmedia_y = {}\n",
+                position.x, position.y
+            );
+        }
         config
     }
 
-    // Older configs omit clock preferences or telemetry settings.
+    // Older configs omit clock preferences or settings for newer widgets.
     fn parse(input: &str) -> Option<Self> {
         let mut x = None;
         let mut y = None;
@@ -93,6 +104,9 @@ impl Layout {
         let mut telemetry_x = None;
         let mut telemetry_y = None;
         let mut telemetry_visible = None;
+        let mut media_x = None;
+        let mut media_y = None;
+        let mut media_visible = None;
         for line in input.lines() {
             let line = trim(line.split_once('#').map_or(line, |(text, _)| text));
             if line.is_empty() {
@@ -117,6 +131,11 @@ impl Layout {
                 "telemetry_visible" if telemetry_visible.is_none() => {
                     telemetry_visible = Some(value.parse().ok()?)
                 }
+                "media_x" if media_x.is_none() => media_x = Some(parse_coordinate(value)?),
+                "media_y" if media_y.is_none() => media_y = Some(parse_coordinate(value)?),
+                "media_visible" if media_visible.is_none() => {
+                    media_visible = Some(value.parse().ok()?)
+                }
                 _ => return None,
             }
         }
@@ -133,6 +152,12 @@ impl Layout {
                 _ => return None,
             },
             telemetry_visible: telemetry_visible.unwrap_or(true),
+            media_position: match (media_x, media_y) {
+                (Some(x), Some(y)) => Some(Point { x, y }),
+                (None, None) => None,
+                _ => return None,
+            },
+            media_visible: media_visible.unwrap_or(true),
         })
     }
 }
@@ -172,6 +197,8 @@ mod tests {
             clock: ClockPreferences::default(),
             telemetry_position: None,
             telemetry_visible: true,
+            media_position: None,
+            media_visible: true,
         };
         assert_eq!(
             Layout::parse("# clock\r\n y = +72\r\nvisible = false\r\nx = -1840 # left monitor\r\n"),
@@ -185,6 +212,8 @@ mod tests {
             },
             telemetry_position: Some(Point { x: 100, y: 356 }),
             telemetry_visible: false,
+            media_position: Some(Point { x: 132, y: 40 }),
+            media_visible: false,
             ..layout
         };
         assert_eq!(Layout::parse(&customized.to_toml()), Some(customized));
@@ -201,6 +230,7 @@ mod tests {
             "x = 2\ny = 3\nvisible = \"true\"",
             "x = 2\ny = 3\nvisible = true\nbroken",
             "x = 2\ny = 3\nvisible = true\ntelemetry_x = 4",
+            "x = 2\ny = 3\nvisible = true\nmedia_y = 4",
         ] {
             assert_eq!(Layout::parse(input), None, "{input:?}");
         }

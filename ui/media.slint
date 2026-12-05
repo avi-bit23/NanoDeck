@@ -1,0 +1,112 @@
+import { Theme } from "theme.slint";
+import { Card, LayoutOutline } from "card.slint";
+
+component MediaButton inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <brush> fill: Theme.elevated-pill;
+
+    width: Theme.media-button-width;
+    height: Theme.button-height;
+    border-radius: Theme.button-radius;
+    background: root.fill;
+    accessible-role: button;
+    accessible-label: root.label;
+
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: Theme.media-icon-size;
+        height: Theme.media-icon-size;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: Theme.primary-text;
+        commands: root.icon;
+    }
+}
+
+export component MediaWindow inherits Window {
+    in property <string> track-title;
+    in property <string> artist;
+    in property <bool> has-session;
+    in property <bool> playing;
+    in property <bool> editing;
+
+    out property <length> widget-width: Theme.card-width;
+    out property <length> widget-height: 2 * Theme.card-padding + 2 * Theme.pill-height + Theme.card-gap + Theme.button-height;
+    out property <length> desktop-inset: Theme.desktop-inset;
+    out property <length> default-top-inset: Theme.desktop-inset + Theme.clock-height + Theme.pomodoro-height + Theme.telemetry-height + 3 * Theme.card-gap;
+    out property <length> button-top: root.widget-height - Theme.card-padding - Theme.button-height;
+    out property <length> button-height: Theme.button-height;
+    out property <length> button-width: Theme.media-button-width;
+    out property <length> previous-left: Theme.card-padding;
+    out property <length> play-pause-left: root.previous-left + Theme.media-button-width + Theme.card-gap;
+    out property <length> next-left: root.play-pause-left + Theme.media-button-width + Theme.card-gap;
+
+    title: "NanoDeck";
+    width: root.widget-width;
+    height: root.widget-height;
+    no-frame: true;
+    background: Theme.transparent;
+    default-font-family: Theme.label-font-family;
+    default-font-size: Theme.label-font-size;
+
+    Card {
+        width: root.widget-width;
+        height: root.widget-height;
+
+        Text {
+            x: Theme.card-padding;
+            y: root.has-session ? Theme.card-padding : (parent.height - self.height) / 2;
+            width: parent.width - 2 * Theme.card-padding;
+            height: Theme.pill-height;
+            font-size: Theme.media-title-font-size;
+            font-weight: 600;
+            color: root.has-session ? Theme.primary-text : Theme.muted-text;
+            text: !root.has-session ? "Nothing playing" : root.track-title == "" ? "Unknown track" : root.track-title;
+            wrap: no-wrap;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+
+        if root.has-session: Text {
+            x: Theme.card-padding;
+            y: Theme.card-padding + Theme.pill-height;
+            width: parent.width - 2 * Theme.card-padding;
+            height: Theme.pill-height;
+            color: Theme.muted-text;
+            text: root.artist;
+            wrap: no-wrap;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+
+        // The shared native button layer handles mouse clicks in these bounds.
+        if root.has-session: MediaButton {
+            x: root.previous-left;
+            y: root.button-top;
+            label: "Previous";
+            icon: "M5 5 H8 V19 H5 Z M19 5 L8 12 L19 19 Z";
+        }
+
+        if root.has-session: MediaButton {
+            x: root.play-pause-left;
+            y: root.button-top;
+            label: root.playing ? "Pause" : "Play";
+            fill: Theme.accent-violet;
+            icon: root.playing ? "M6 4 H10 V20 H6 Z M14 4 H18 V20 H14 Z" : "M7 4 L20 12 L7 20 Z";
+        }
+
+        if root.has-session: MediaButton {
+            x: root.next-left;
+            y: root.button-top;
+            label: "Next";
+            icon: "M16 5 H19 V19 H16 Z M5 5 L16 12 L5 19 Z";
+        }
+    }
+
+    if root.editing: LayoutOutline {
+        width: root.widget-width;
+        height: root.widget-height;
+    }
+}

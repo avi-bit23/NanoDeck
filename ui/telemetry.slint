@@ -52,7 +52,7 @@ export component TelemetryWindow inherits Window {
 
     out property <length> widget-width: Theme.card-width;
     out property <length> row-step: Theme.telemetry-row-height + Theme.card-gap;
-    out property <length> widget-height: 2 * Theme.card-padding + Theme.telemetry-heading-height + 3 * row-step;
+    out property <length> widget-height: Theme.telemetry-height;
     out property <length> card-height: root.widget-height - (root.has-battery ? 0px : row-step);
     out property <length> desktop-inset: Theme.desktop-inset;
     out property <length> default-top-inset: Theme.desktop-inset + Theme.clock-height + Theme.pomodoro-height + 2 * Theme.card-gap;
