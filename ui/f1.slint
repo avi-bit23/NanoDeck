@@ -1,0 +1,84 @@
+import { Theme } from "theme.slint";
+import { Digits, LayoutOutline } from "card.slint";
+
+export component F1Window inherits Window {
+    in property <string> grand-prix: "F1 next session";
+    in property <string> venue;
+    in property <string> session;
+    in property <string> countdown: "Schedule unavailable";
+    in property <bool> timed-countdown;
+    in property <string> updated;
+    in property <bool> editing;
+    in property <image> glass-image;
+
+    out property <length> widget-width: Theme.card-width;
+    out property <length> widget-height: Theme.f1-height;
+    out property <length> glass-radius: Theme.card-radius;
+    out property <color> glass-highlight: Theme.glass-highlight;
+    out property <color> glass-surface: Theme.glass-surface;
+    out property <color> glass-base: Theme.glass-base;
+    out property <float> glass-highlight-stop: Theme.glass-highlight-stop;
+
+    title: "NanoDeck";
+    width: root.widget-width;
+    height: root.widget-height;
+    no-frame: true;
+    background: Theme.transparent;
+    default-font-family: Theme.label-font-family;
+    default-font-size: Theme.label-font-size;
+
+    Image {
+        source: root.glass-image;
+        width: parent.width;
+        height: parent.height;
+    }
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: root.glass-radius;
+        border-width: Theme.card-border-width;
+        border-color: Theme.glass-border;
+
+        VerticalLayout {
+            padding: Theme.card-padding;
+            spacing: Theme.card-gap / 2;
+            alignment: start;
+
+            Text {
+                text: root.grand-prix;
+                color: Theme.primary-text;
+                font-size: Theme.f1-title-font-size;
+                font-weight: 600;
+                overflow: elide;
+            }
+            if root.venue != "": Text {
+                text: root.venue;
+                color: Theme.media-secondary-text;
+                overflow: elide;
+            }
+            if root.session != "": Text {
+                text: root.session;
+                color: Theme.media-secondary-text;
+            }
+            if root.timed-countdown: Digits {
+                text: root.countdown;
+                font-size: Theme.f1-countdown-font-size;
+            }
+            if !root.timed-countdown: Text {
+                text: root.countdown;
+                color: Theme.primary-text;
+                font-size: Theme.f1-title-font-size;
+            }
+            if root.updated != "": Text {
+                text: root.updated;
+                color: Theme.media-secondary-text;
+                font-size: Theme.f1-updated-font-size;
+            }
+        }
+    }
+    if root.editing: LayoutOutline {
+        width: root.widget-width;
+        height: root.widget-height;
+    }
+}

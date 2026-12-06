@@ -19,6 +19,8 @@ pub struct Layout {
     pub telemetry_visible: bool,
     pub media_position: Option<Point>,
     pub media_visible: bool,
+    pub f1_position: Option<Point>,
+    pub f1_visible: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,17 +48,20 @@ impl Default for Layout {
             telemetry_visible: true,
             media_position: None,
             media_visible: true,
+            f1_position: None,
+            f1_visible: true,
         }
     }
 }
 
 impl Layout {
-    pub fn positions(&mut self) -> [&mut Option<Point>; 4] {
+    pub fn positions(&mut self) -> [&mut Option<Point>; 5] {
         [
             &mut self.position,
             &mut self.pomodoro_position,
             &mut self.telemetry_position,
             &mut self.media_position,
+            &mut self.f1_position,
         ]
     }
 
@@ -101,18 +106,20 @@ impl Layout {
 
     fn to_toml(&self) -> String {
         let mut config = format!(
-            "visible = {}\nclock_12h = {}\nshow_seconds = {}\ntelemetry_visible = {}\nmedia_visible = {}\n",
+            "visible = {}\nclock_12h = {}\nshow_seconds = {}\ntelemetry_visible = {}\nmedia_visible = {}\nf1_visible = {}\n",
             self.visible,
             self.clock.twelve_hour,
             self.clock.show_seconds,
             self.telemetry_visible,
             self.media_visible,
+            self.f1_visible,
         );
         for (prefix, position) in [
             ("", self.position),
             ("pomodoro_", self.pomodoro_position),
             ("telemetry_", self.telemetry_position),
             ("media_", self.media_position),
+            ("f1_", self.f1_position),
         ] {
             if let Some(Point { x, y }) = position {
                 let _ = write!(config, "{prefix}x = {x}\n{prefix}y = {y}\n");
@@ -157,6 +164,9 @@ impl Layout {
         let mut media_x = None;
         let mut media_y = None;
         let mut media_visible = None;
+        let mut f1_x = None;
+        let mut f1_y = None;
+        let mut f1_visible = None;
         for line in input.lines() {
             let line = trim(line);
             if line.is_empty() || line.starts_with('#') {
@@ -202,6 +212,9 @@ impl Layout {
                 "media_visible" if media_visible.is_none() => {
                     media_visible = Some(scalar.parse().ok()?)
                 }
+                "f1_x" if f1_x.is_none() => f1_x = Some(parse_coordinate(scalar)?),
+                "f1_y" if f1_y.is_none() => f1_y = Some(parse_coordinate(scalar)?),
+                "f1_visible" if f1_visible.is_none() => f1_visible = Some(scalar.parse().ok()?),
                 _ => return None,
             }
         }
@@ -218,6 +231,8 @@ impl Layout {
             telemetry_visible: telemetry_visible.unwrap_or(true),
             media_position: parse_position(media_x, media_y)?,
             media_visible: media_visible.unwrap_or(true),
+            f1_position: parse_position(f1_x, f1_y)?,
+            f1_visible: f1_visible.unwrap_or(true),
         })
     }
 }
@@ -335,6 +350,8 @@ mod tests {
             telemetry_visible: true,
             media_position: None,
             media_visible: true,
+            f1_position: None,
+            f1_visible: true,
         };
         assert_eq!(
             Layout::parse("# clock\r\n y = +72\r\nvisible = false\r\nx = -1840 # left monitor\r\n"),
@@ -356,6 +373,8 @@ mod tests {
             telemetry_visible: false,
             media_position: Some(Point { x: 132, y: 40 }),
             media_visible: false,
+            f1_position: Some(Point { x: 70, y: -265 }),
+            f1_visible: false,
             ..layout
         };
         assert_eq!(Layout::parse(&customized.to_toml()), Some(customized));
@@ -372,6 +391,7 @@ mod tests {
             "x = 2\ny = 3\nvisible = true\nbroken",
             "x = 2\ny = 3\nvisible = true\ntelemetry_x = 4",
             "x = 2\ny = 3\nvisible = true\nmedia_y = 4",
+            "x = 2\ny = 3\nvisible = true\nf1_x = 4",
             "clock_digit_color = '#bad'",
             "clock_tagline = \"missing closing quote",
         ] {

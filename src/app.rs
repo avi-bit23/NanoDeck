@@ -9,6 +9,7 @@ use slint::{
 };
 
 use crate::desktop::{DesktopWidget, primary_work_area};
+use crate::f1_widget::F1Widget;
 use crate::layout::{ClockAppearance, ClockPreferences, Layout, default_rectangles};
 use crate::media_widget::MediaWidget;
 use crate::pomodoro::Pomodoro;
@@ -282,9 +283,10 @@ impl Widgets {
         &self,
         telemetry: &TelemetryWidget,
         media: &MediaWidget,
-    ) -> std::io::Result<[Point; 4]> {
+        f1: &F1Widget,
+    ) -> std::io::Result<[Point; 5]> {
         Ok(self
-            .default_widget_rectangles(primary_work_area()?, telemetry, media)
+            .default_widget_rectangles(primary_work_area()?, telemetry, media, f1)
             .map(|rect| Point {
                 x: rect.left,
                 y: rect.top,
@@ -296,12 +298,14 @@ impl Widgets {
         area: Rect,
         telemetry: &TelemetryWidget,
         media: &MediaWidget,
-    ) -> [Rect; 4] {
+        f1: &F1Widget,
+    ) -> [Rect; 5] {
         let sizes = [
             self.surface.dimensions(),
             self.timer_surface.dimensions(),
             telemetry.card_size(),
             media.card_size(),
+            f1.card_size(),
         ];
         default_rectangles(
             area,
@@ -373,22 +377,26 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut telemetry = TelemetryWidget::new(&platform)?;
     telemetry.refresh_battery();
     let mut media = MediaWidget::new(&platform)?;
+    let mut f1 = F1Widget::new(&platform, path)?;
     let mut timer = Pomodoro::default();
     let [
         clock_default,
         pomodoro_default,
         telemetry_default,
         media_default,
-    ] = widgets.defaults(&telemetry, &media)?;
+        f1_default,
+    ] = widgets.defaults(&telemetry, &media, &f1)?;
     let mut desktop = widgets.create_clock_window(clock_default, layout.position)?;
     let mut pomodoro_desktop =
         widgets.create_pomodoro_window(pomodoro_default, layout.pomodoro_position)?;
     let mut telemetry_desktop =
         telemetry.create_desktop_window(telemetry_default, layout.telemetry_position)?;
     let mut media_desktop = media.create_desktop_window(media_default, layout.media_position)?;
+    let mut f1_desktop = f1.create_desktop_window(f1_default, layout.f1_position)?;
     tray.set_clock_preferences(layout.clock);
     tray.set_telemetry_visible(layout.telemetry_visible);
     tray.set_media_visible(layout.media_visible);
+    tray.set_f1_visible(layout.f1_visible);
     if layout.visible {
         widgets.show(
             [&mut desktop, &mut pomodoro_desktop],
@@ -402,6 +410,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     }
     if layout.media_visible {
         media.start(&mut media_desktop)?;
+    }
+    if layout.f1_visible {
+        f1.show(&mut f1_desktop, &tray)?;
     }
     if should_save {
         save_layout(path, &layout);
@@ -447,17 +458,29 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 tray.set_media_visible(layout.media_visible);
                 save_layout(path, &layout);
             }
+            Event::ToggleF1 => {
+                if layout.f1_visible {
+                    f1.hide(&f1_desktop, &tray)?;
+                } else {
+                    f1.show(&mut f1_desktop, &tray)?;
+                }
+                layout.f1_visible = !layout.f1_visible;
+                tray.set_f1_visible(layout.f1_visible);
+                save_layout(path, &layout);
+            }
             Event::ToggleEdit => {
                 editing = !editing;
                 desktop.set_editing(editing)?;
                 pomodoro_desktop.set_editing(editing)?;
                 telemetry_desktop.set_editing(editing)?;
                 media_desktop.set_editing(editing)?;
+                f1_desktop.set_editing(editing)?;
                 tray.set_editing(editing);
                 widgets.component.set_editing(editing);
                 widgets.timer_component.set_editing(editing);
                 telemetry.set_editing(editing);
                 media.set_editing(editing);
+                f1.set_editing(editing);
                 if layout.visible {
                     widgets.present([&mut desktop, &mut pomodoro_desktop])?;
                     if !editing {
@@ -473,14 +496,18 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         media_desktop.show_buttons()?;
                     }
                 }
+                if layout.f1_visible {
+                    f1.present(&mut f1_desktop)?;
+                }
             }
             Event::ResetLayout => {
-                let defaults = widgets.defaults(&telemetry, &media)?;
+                let defaults = widgets.defaults(&telemetry, &media, &f1)?;
                 let desktops = [
                     &desktop,
                     &pomodoro_desktop,
                     &telemetry_desktop,
                     &media_desktop,
+                    &f1_desktop,
                 ];
                 for ((window, position), default) in
                     desktops.into_iter().zip(layout.positions()).zip(defaults)
@@ -496,6 +523,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     &pomodoro_desktop,
                     &telemetry_desktop,
                     &media_desktop,
+                    &f1_desktop,
                 ];
                 let target = desktops
                     .into_iter()
@@ -558,16 +586,24 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 layout.clock,
                 &mut timer,
             )?,
+            Event::F1Tick if layout.f1_visible => f1.tick(&mut f1_desktop, &tray)?,
+            Event::F1Data(update) => {
+                f1.receive(update);
+                if layout.f1_visible {
+                    f1.update(&mut f1_desktop, &tray)?;
+                }
+            }
             Event::Telemetry => {
                 let before = telemetry.card_size();
                 telemetry.update(&mut telemetry_desktop, &tray)?;
                 if before != telemetry.card_size() {
-                    let defaults = widgets.defaults(&telemetry, &media)?;
+                    let defaults = widgets.defaults(&telemetry, &media, &f1)?;
                     let desktops = [
                         &desktop,
                         &pomodoro_desktop,
                         &telemetry_desktop,
                         &media_desktop,
+                        &f1_desktop,
                     ];
                     for ((window, saved), default) in
                         desktops.into_iter().zip(layout.positions()).zip(defaults)
@@ -584,7 +620,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     pomodoro_default,
                     telemetry_default,
                     media_default,
-                ] = widgets.defaults(&telemetry, &media)?;
+                    f1_default,
+                ] = widgets.defaults(&telemetry, &media, &f1)?;
                 desktop = widgets.create_clock_window(clock_default, layout.position)?;
                 pomodoro_desktop =
                     widgets.create_pomodoro_window(pomodoro_default, layout.pomodoro_position)?;
@@ -592,10 +629,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     .create_desktop_window(telemetry_default, layout.telemetry_position)?;
                 media_desktop =
                     media.create_desktop_window(media_default, layout.media_position)?;
+                f1_desktop = f1.create_desktop_window(f1_default, layout.f1_position)?;
                 desktop.set_editing(editing)?;
                 pomodoro_desktop.set_editing(editing)?;
                 telemetry_desktop.set_editing(editing)?;
                 media_desktop.set_editing(editing)?;
+                f1_desktop.set_editing(editing)?;
                 if layout.visible {
                     widgets.show(
                         [&mut desktop, &mut pomodoro_desktop],
@@ -610,8 +649,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 if layout.media_visible {
                     media.show(&mut media_desktop)?;
                 }
+                if layout.f1_visible {
+                    f1.show(&mut f1_desktop, &tray)?;
+                }
             }
-            Event::Clock | Event::ButtonReleased { .. } => {}
+            Event::Clock | Event::F1Tick | Event::ButtonReleased { .. } => {}
         }
     }
 }
@@ -628,6 +670,7 @@ mod tests {
         let widgets = Widgets::new(&platform).unwrap();
         let telemetry = TelemetryWidget::new(&platform).unwrap();
         let media = MediaWidget::new(&platform).unwrap();
+        let f1 = F1Widget::new(&platform, None).unwrap();
         widgets.component.set_show_seconds(true);
 
         let sizes = [
@@ -635,17 +678,19 @@ mod tests {
             widgets.timer_surface.dimensions(),
             telemetry.card_size(),
             media.card_size(),
+            f1.card_size(),
         ];
+        assert_eq!(sizes[4], (340, 164));
         assert!(sizes[1..].iter().all(|&(width, _)| width == 340));
-        let stack_height = sizes.iter().map(|size| size.1).sum::<i32>() + 3 * 12 + 2 * 24;
-        for height in [stack_height, stack_height - 1, 500] {
+        let stack_height = sizes.iter().map(|size| size.1).sum::<i32>() + 4 * 12 + 2 * 24;
+        for height in [stack_height, stack_height - 1, 560] {
             let area = Rect {
                 left: -100,
                 top: 10,
                 right: 700,
                 bottom: 10 + height,
             };
-            let rects = widgets.default_widget_rectangles(area, &telemetry, &media);
+            let rects = widgets.default_widget_rectangles(area, &telemetry, &media, &f1);
             for (index, rect) in rects.iter().enumerate() {
                 assert_eq!(
                     (rect.right - rect.left, rect.bottom - rect.top),

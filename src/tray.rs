@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use slint::{EventLoopError, platform::EventLoopProxy};
 
+use crate::f1_widget::F1Update;
 use crate::win32::{Hwnd, Point, Rect, error, instance};
 
 const WM_NULL: u32 = 0;
@@ -22,6 +23,7 @@ const NIN_KEYSELECT: u32 = 0x0401;
 const TRAY_CALLBACK: u32 = 0x8001;
 const CLOCK_TIMER: usize = 1;
 const TELEMETRY_TIMER: usize = 2;
+const F1_TIMER: usize = 3;
 
 const TRAY_ICON: u32 = 1;
 const IDI_APPLICATION: usize = 32512;
@@ -50,6 +52,7 @@ const MENU_CLOCK_12H: usize = 5;
 const MENU_SECONDS: usize = 6;
 const MENU_TELEMETRY: usize = 7;
 const MENU_MEDIA: usize = 8;
+const MENU_F1: usize = 9;
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
@@ -58,6 +61,7 @@ thread_local! {
     static EDITING: Cell<bool> = const { Cell::new(false) };
     static TELEMETRY_VISIBLE: Cell<bool> = const { Cell::new(true) };
     static MEDIA_VISIBLE: Cell<bool> = const { Cell::new(true) };
+    static F1_VISIBLE: Cell<bool> = const { Cell::new(true) };
     static CLOCK_PREFERENCES: Cell<crate::layout::ClockPreferences> = Cell::new(crate::layout::ClockPreferences::default());
 }
 
@@ -65,9 +69,12 @@ pub enum Event {
     Toggle,
     ToggleTelemetry,
     ToggleMedia,
+    ToggleF1,
     Quit,
     Clock,
     Telemetry,
+    F1Tick,
+    F1Data(F1Update),
     ShellChanged,
     ToggleEdit,
     ResetLayout,
@@ -84,6 +91,7 @@ pub enum Event {
 
 enum LoopRequest {
     Invoke(Box<dyn FnOnce() + Send>),
+    F1Data(F1Update),
     Quit,
 }
 
@@ -94,6 +102,10 @@ pub struct TrayProxy {
 }
 
 impl TrayProxy {
+    pub fn f1_data(&self, update: F1Update) -> Result<(), EventLoopError> {
+        self.post(LoopRequest::F1Data(update))
+    }
+
     fn post(&self, request: LoopRequest) -> Result<(), EventLoopError> {
         self.sender
             .send(request)
@@ -208,6 +220,7 @@ impl Tray {
             if let Ok(request) = self.requests.try_recv() {
                 return Ok(match request {
                     LoopRequest::Invoke(callback) => Event::Invoke(callback),
+                    LoopRequest::F1Data(update) => Event::F1Data(update),
                     LoopRequest::Quit => Event::Quit,
                 });
             }
@@ -235,6 +248,10 @@ impl Tray {
         self.schedule(TELEMETRY_TIMER, delay_ms)
     }
 
+    pub fn schedule_f1(&self) -> io::Result<()> {
+        self.schedule(F1_TIMER, 60_000)
+    }
+
     fn schedule(&self, timer: usize, delay_ms: u32) -> io::Result<()> {
         // SAFETY: The tray HWND belongs to this thread. No callback pointer is supplied.
         if unsafe { SetTimer(self.window, timer, delay_ms, None) } == 0 {
@@ -251,12 +268,20 @@ impl Tray {
         stop_timer(self.window, TELEMETRY_TIMER);
     }
 
+    pub fn stop_f1(&self) {
+        stop_timer(self.window, F1_TIMER);
+    }
+
     pub fn set_telemetry_visible(&self, visible: bool) {
         TELEMETRY_VISIBLE.set(visible);
     }
 
     pub fn set_media_visible(&self, visible: bool) {
         MEDIA_VISIBLE.set(visible);
+    }
+
+    pub fn set_f1_visible(&self, visible: bool) {
+        F1_VISIBLE.set(visible);
     }
 
     pub fn proxy(&self) -> TrayProxy {
@@ -277,6 +302,7 @@ impl Drop for Tray {
         let icon = NotifyIconData::new(self.window);
         self.stop_clock();
         self.stop_telemetry();
+        self.stop_f1();
         // SAFETY: The live tray HWND and registered class belong to the current thread.
         unsafe {
             Shell_NotifyIconW(NIM_DELETE, &icon);
@@ -312,6 +338,10 @@ extern "system" fn window_proc(window: Hwnd, message: u32, wparam: usize, lparam
         WM_TIMER if wparam == TELEMETRY_TIMER => {
             stop_timer(window, TELEMETRY_TIMER);
             EVENTS.with_borrow_mut(|events| events.push_back(Event::Telemetry));
+        }
+        WM_TIMER if wparam == F1_TIMER => {
+            stop_timer(window, F1_TIMER);
+            EVENTS.with_borrow_mut(|events| events.push_back(Event::F1Tick));
         }
         taskbar_created if taskbar_created != 0 && taskbar_created == TASKBAR_CREATED.get() => {
             let _ = register_icon(window);
@@ -379,6 +409,11 @@ fn show_menu(window: Hwnd) {
     } else {
         "Show Now Playing"
     });
+    let f1 = wide(if F1_VISIBLE.get() {
+        "Hide F1 Countdown"
+    } else {
+        "Show F1 Countdown"
+    });
     let edit = wide("Edit Layout");
     let reset = wide("Reset Layout");
     let quit = wide("Quit");
@@ -407,6 +442,7 @@ fn show_menu(window: Hwnd) {
         AppendMenuW(menu, 0, MENU_TOGGLE, toggle.as_ptr()) != 0
             && AppendMenuW(menu, 0, MENU_TELEMETRY, telemetry.as_ptr()) != 0
             && AppendMenuW(menu, 0, MENU_MEDIA, media.as_ptr()) != 0
+            && AppendMenuW(menu, 0, MENU_F1, f1.as_ptr()) != 0
             && AppendMenuW(menu, edit_flags, MENU_EDIT, edit.as_ptr()) != 0
             && AppendMenuW(menu, 0, MENU_RESET, reset.as_ptr()) != 0
             && AppendMenuW(
@@ -443,6 +479,7 @@ fn show_menu(window: Hwnd) {
         MENU_TOGGLE => Some(Event::Toggle),
         MENU_TELEMETRY => Some(Event::ToggleTelemetry),
         MENU_MEDIA => Some(Event::ToggleMedia),
+        MENU_F1 => Some(Event::ToggleF1),
         MENU_EDIT => Some(Event::ToggleEdit),
         MENU_RESET => Some(Event::ResetLayout),
         MENU_CLOCK_12H => Some(Event::ToggleTwelveHour),

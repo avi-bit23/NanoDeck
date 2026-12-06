@@ -5,6 +5,10 @@ mod app;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
+mod f1_widget;
+#[cfg(windows)]
+mod glass;
+#[cfg(windows)]
 mod layout;
 #[cfg(windows)]
 mod media_widget;

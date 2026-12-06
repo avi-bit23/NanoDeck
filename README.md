@@ -1,6 +1,6 @@
 # NanoDeck
 
-NanoDeck puts a local clock, a 25-minute Pomodoro timer, System Telemetry, and Now Playing on the Windows desktop. The widgets start in the upper-right corner and use Slint's software renderer.
+NanoDeck puts a local clock, a 25-minute Pomodoro timer, System Telemetry, Now Playing, and an F1 next-session countdown on the Windows desktop. The widgets start in the upper-right corner and use Slint's software renderer.
 
 ## Run
 
@@ -19,9 +19,12 @@ You can also run a previously built release directly with `.\target\release\Nano
 - **System Telemetry** shows CPU load, RAM used and total in GB, and battery charge when Windows reports it. CPU and RAM turn orange above 85% utilization. Battery turns orange when Windows reports low or critical charge. The CPU value appears after the first two-second sampling interval.
 - **Show/Hide** controls the clock and Pomodoro together. A running Pomodoro keeps counting while hidden. **Show System Telemetry** and **Hide System Telemetry** control telemetry independently. Hiding it stops telemetry polling.
 - **Now Playing** follows the current Windows media session. The frosted card shows album art, the track title and artist, and the source app’s Windows icon. When the app reports a timeline, the card shows a progress bar with elapsed and remaining time. Windows determines which of the Previous, Play/Pause, and Next commands the media app supports. **Show Now Playing** and **Hide Now Playing** control the card independently. Hiding it disconnects its media subscriptions and releases the art and app icon.
+- **F1 Countdown** shows the next Grand Prix, its circuit and country, and the next timed session. It compares Jolpica's UTC start times with the Windows system clock and updates once per minute while visible. The **Show F1 Countdown** and **Hide F1 Countdown** tray commands control it independently. The card passes clicks through to the desktop outside **Edit Layout**.
 - In **Edit Layout**, drag any widget independently. NanoDeck saves its position when you release the mouse. Turn off **Edit Layout** to enable the buttons and pass other clicks through to the desktop, including clicks on the clock digits. **Reset Layout** restores the upper-right stack on the primary monitor with 12 px between widgets. Short work areas can continue the stack in a column to the left.
 
-NanoDeck stores its settings in `%APPDATA%\NanoDeck\config.toml`. The clock uses `x` and `y`, and Pomodoro uses `pomodoro_x` and `pomodoro_y`. They share `visible`. System Telemetry uses `telemetry_x`, `telemetry_y`, and `telemetry_visible`. Now Playing uses `media_x`, `media_y`, and `media_visible`. The same file stores `clock_12h` and `show_seconds`. Missing coordinate pairs use the default positions. On startup, NanoDeck clamps off-screen saved positions to the nearest monitor's work area.
+NanoDeck stores its settings in `%APPDATA%\NanoDeck\config.toml`. The clock uses `x` and `y`, and Pomodoro uses `pomodoro_x` and `pomodoro_y`. They share `visible`. System Telemetry uses `telemetry_x`, `telemetry_y`, and `telemetry_visible`. Now Playing uses `media_x`, `media_y`, and `media_visible`. F1 Countdown uses `f1_x`, `f1_y`, and `f1_visible`. The same file stores `clock_12h` and `show_seconds`. Missing coordinate pairs use the default positions. On startup, NanoDeck clamps off-screen saved positions to the nearest monitor's work area.
+
+The F1 card loads its last successful schedule from `%APPDATA%\NanoDeck\cache\f1.json` and shows its age. While visible, it refreshes six hours after a successful fetch or waits an hour after a failed attempt. With an empty cache and a failed fetch, it shows **Schedule unavailable**. Jolpica supplies start times, so **Live now** uses estimated windows of 60 minutes for practice and qualifying, 30 minutes for sprint qualifying and the sprint, and two hours for the race. An empty Jolpica schedule displays **Season over**. [Jolpica race endpoint documentation](https://github.com/jolpica/jolpica-f1/blob/main/docs/endpoints/races.md)
 
 To customize the clock, quit NanoDeck, edit `config.toml`, and reopen it. Set `clock_digit_color` and `clock_date_color` to quoted six-digit RGB hex values in `#RRGGBB` format. Omit either key to use the light theme color. Add a single-line tagline with `clock_tagline = "Make it count"`. Omit it or use an empty string to show just the weekday and day.
 
@@ -32,6 +35,17 @@ Telemetry refreshes CPU usage and physical RAM only. On Windows, `sysinfo` reser
 - Cover the cards with a normal app window. Press **Win+D** to expose the cards, then press it again to restore the covering window.
 - With the cards exposed, click **Start** or **Reset** and try the Now Playing controls with an active media session. Check that the clock digits, telemetry, and the card areas outside the buttons pass clicks through to the desktop. In **Edit Layout**, drag the clock and each card independently. Use **Reset Layout** to check the gaps between the cards.
 - Check the taskbar and **Alt+Tab** with the cards visible and hidden. Toggle each widget and change clock options, then quit and reopen NanoDeck to verify the saved settings.
+
+## Milestone 5 performance
+
+The Windows 11 release build (build 26300, Rust 1.100.1, `x86_64-pc-windows-msvc`) used Slint’s software renderer. The clock, Pomodoro, System Telemetry, Now Playing, and F1 Countdown were all enabled in Explorer. The clock seconds pill was hidden, Pomodoro was ready at 25:00, and the F1 card had a fetched Jolpica schedule.
+
+| Metric | Measured | Budget |
+| --- | ---: | ---: |
+| Idle CPU over 62.698 seconds | 0.374% of one logical CPU | < 0.5% |
+| Peak private working set | 11.809 MB (11,808,768 bytes) | < 40 MB |
+
+Process CPU time increased by 0.234375 seconds. Peak private working set is the highest of 61 one-second samples of Windows’ **Working Set - Private** counter. An earlier sample taken during development activity measured 0.697% CPU and 12,054,528 bytes before the settled run.
 
 ## Now Playing frosted card performance
 

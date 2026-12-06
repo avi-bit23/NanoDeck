@@ -5,6 +5,7 @@ use slint::{ComponentHandle, Image, PlatformError, Rgba8Pixel, SharedPixelBuffer
 
 use crate::app::{Surface, WidgetPlatform};
 use crate::desktop::DesktopWidget;
+use crate::glass::{glass_image, round_corners};
 use crate::providers::media::{Action, MediaWorker, Pixels, Track};
 use crate::win32::{Point, Rect};
 
@@ -29,9 +30,14 @@ impl MediaWidget {
             component.get_widget_height(),
         );
         component.set_glass_image(glass_image(
-            &component,
-            surface.size.width,
-            surface.size.height,
+            (surface.size.width, surface.size.height),
+            [
+                component.get_glass_highlight(),
+                component.get_glass_surface(),
+                component.get_glass_base(),
+            ],
+            component.get_glass_highlight_stop(),
+            component.get_glass_radius(),
         ));
         component.show()?;
         Ok(Self {
@@ -202,59 +208,6 @@ fn image(pixels: &Pixels, radius: f32) -> Image {
         Image::from_rgba8_premultiplied(buffer)
     } else {
         Image::from_rgba8(buffer)
-    }
-}
-
-fn glass_image(component: &MediaWindow, width: u32, height: u32) -> Image {
-    // Slint's software renderer paints gradient fills without clipping rounded corners.
-    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
-    let highlight = component.get_glass_highlight();
-    let surface = component.get_glass_surface();
-    let base = component.get_glass_base();
-    let stop = component.get_glass_highlight_stop();
-    for (y, row) in buffer
-        .make_mut_slice()
-        .chunks_exact_mut(width as usize)
-        .enumerate()
-    {
-        let position = y as f32 / (height - 1) as f32;
-        let color = if position < stop {
-            surface.mix(&highlight, position / stop)
-        } else {
-            base.mix(&surface, (position - stop) / (1.0 - stop))
-        };
-        row.fill(Rgba8Pixel::new(
-            color.red(),
-            color.green(),
-            color.blue(),
-            color.alpha(),
-        ));
-    }
-    round_corners(&mut buffer, component.get_glass_radius());
-    Image::from_rgba8(buffer)
-}
-
-fn round_corners(buffer: &mut SharedPixelBuffer<Rgba8Pixel>, radius: f32) {
-    let width = buffer.width();
-    let height = buffer.height();
-    for (row, line) in buffer
-        .make_mut_slice()
-        .chunks_exact_mut(width as usize)
-        .enumerate()
-    {
-        let y = row as f32 + 0.5;
-        let dy = radius - y.min(height as f32 - y);
-        if dy <= 0.0 {
-            continue;
-        }
-        for (column, pixel) in line.iter_mut().enumerate() {
-            let x = column as f32 + 0.5;
-            let dx = radius - x.min(width as f32 - x);
-            if dx > 0.0 {
-                let coverage = (radius + 0.5 - dx.hypot(dy)).clamp(0.0, 1.0);
-                pixel.a = (f32::from(pixel.a) * coverage).round() as u8;
-            }
-        }
     }
 }
 
