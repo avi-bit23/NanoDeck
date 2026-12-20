@@ -6,7 +6,25 @@ use std::{env, fs};
 
 use crate::win32::{Point, Rect};
 
-const MAX_CONFIG_BYTES: u64 = 4096;
+const MAX_CONFIG_BYTES: u64 = 32 * 1024;
+pub const SHORTCUT_COUNT: usize = 4;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shortcut {
+    pub label: Option<String>,
+    pub target: Option<String>,
+    pub icon: bool,
+}
+
+impl Default for Shortcut {
+    fn default() -> Self {
+        Self {
+            label: None,
+            target: None,
+            icon: true,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
@@ -21,6 +39,9 @@ pub struct Layout {
     pub media_visible: bool,
     pub f1_position: Option<Point>,
     pub f1_visible: bool,
+    pub launcher_position: Option<Point>,
+    pub launcher_visible: bool,
+    pub shortcuts: [Shortcut; SHORTCUT_COUNT],
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,18 +71,22 @@ impl Default for Layout {
             media_visible: true,
             f1_position: None,
             f1_visible: true,
+            launcher_position: None,
+            launcher_visible: true,
+            shortcuts: Default::default(),
         }
     }
 }
 
 impl Layout {
-    pub fn positions(&mut self) -> [&mut Option<Point>; 5] {
+    pub fn positions(&mut self) -> [&mut Option<Point>; 6] {
         [
             &mut self.position,
             &mut self.pomodoro_position,
             &mut self.telemetry_position,
             &mut self.media_position,
             &mut self.f1_position,
+            &mut self.launcher_position,
         ]
     }
 
@@ -106,13 +131,14 @@ impl Layout {
 
     fn to_toml(&self) -> String {
         let mut config = format!(
-            "visible = {}\nclock_12h = {}\nshow_seconds = {}\ntelemetry_visible = {}\nmedia_visible = {}\nf1_visible = {}\n",
+            "visible = {}\nclock_12h = {}\nshow_seconds = {}\ntelemetry_visible = {}\nmedia_visible = {}\nf1_visible = {}\nlauncher_visible = {}\n",
             self.visible,
             self.clock.twelve_hour,
             self.clock.show_seconds,
             self.telemetry_visible,
             self.media_visible,
             self.f1_visible,
+            self.launcher_visible,
         );
         for (prefix, position) in [
             ("", self.position),
@@ -120,6 +146,7 @@ impl Layout {
             ("telemetry_", self.telemetry_position),
             ("media_", self.media_position),
             ("f1_", self.f1_position),
+            ("launcher_", self.launcher_position),
         ] {
             if let Some(Point { x, y }) = position {
                 let _ = write!(config, "{prefix}x = {x}\n{prefix}y = {y}\n");
@@ -134,16 +161,19 @@ impl Layout {
             }
         }
         if let Some(tagline) = &self.appearance.tagline {
-            config.push_str("clock_tagline = \"");
-            for ch in tagline.chars() {
-                match ch {
-                    '"' => config.push_str("\\\""),
-                    '\\' => config.push_str("\\\\"),
-                    '\t' => config.push_str("\\t"),
-                    ch => config.push(ch),
-                }
+            write_string(&mut config, "clock_tagline", tagline);
+        }
+        for (index, shortcut) in self.shortcuts.iter().enumerate() {
+            let number = index + 1;
+            if let Some(label) = &shortcut.label {
+                write_string(&mut config, &format!("launcher_{number}_label"), label);
             }
-            config.push_str("\"\n");
+            if let Some(target) = &shortcut.target {
+                write_string(&mut config, &format!("launcher_{number}_target"), target);
+            }
+            if !shortcut.icon {
+                let _ = writeln!(config, "launcher_{number}_icon = false");
+            }
         }
         config
     }
@@ -167,6 +197,11 @@ impl Layout {
         let mut f1_x = None;
         let mut f1_y = None;
         let mut f1_visible = None;
+        let mut launcher_x = None;
+        let mut launcher_y = None;
+        let mut launcher_visible = None;
+        let mut shortcuts: [Shortcut; SHORTCUT_COUNT] = Default::default();
+        let mut seen_fields = [0; SHORTCUT_COUNT];
         for line in input.lines() {
             let line = trim(line);
             if line.is_empty() || line.starts_with('#') {
@@ -215,7 +250,73 @@ impl Layout {
                 "f1_x" if f1_x.is_none() => f1_x = Some(parse_coordinate(scalar)?),
                 "f1_y" if f1_y.is_none() => f1_y = Some(parse_coordinate(scalar)?),
                 "f1_visible" if f1_visible.is_none() => f1_visible = Some(scalar.parse().ok()?),
-                _ => return None,
+                "launcher_x" if launcher_x.is_none() => {
+                    launcher_x = Some(parse_coordinate(scalar)?)
+                }
+                "launcher_y" if launcher_y.is_none() => {
+                    launcher_y = Some(parse_coordinate(scalar)?)
+                }
+                "launcher_visible" if launcher_visible.is_none() => {
+                    launcher_visible = Some(scalar.parse().ok()?)
+                }
+                "clock_tagline"
+                | "clock_digit_color"
+                | "clock_date_color"
+                | "x"
+                | "y"
+                | "visible"
+                | "clock_12h"
+                | "show_seconds"
+                | "pomodoro_x"
+                | "pomodoro_y"
+                | "telemetry_x"
+                | "telemetry_y"
+                | "telemetry_visible"
+                | "media_x"
+                | "media_y"
+                | "media_visible"
+                | "f1_x"
+                | "f1_y"
+                | "f1_visible"
+                | "launcher_x"
+                | "launcher_y"
+                | "launcher_visible" => return None,
+                _ => {
+                    let Some(rest) = key.strip_prefix("launcher_") else {
+                        eprintln!("NanoDeck: ignoring unknown config key: {key}");
+                        continue;
+                    };
+                    let Some((number, field)) = rest.split_once('_') else {
+                        eprintln!("NanoDeck: ignoring unknown config key: {key}");
+                        continue;
+                    };
+                    let [number @ b'1'..=b'4'] = number.as_bytes() else {
+                        eprintln!("NanoDeck: ignoring unknown config key: {key}");
+                        continue;
+                    };
+                    let index = usize::from(number - b'1');
+                    let flag = match field {
+                        "label" => 1,
+                        "target" => 2,
+                        "icon" => 4,
+                        _ => {
+                            eprintln!("NanoDeck: ignoring unknown config key: {key}");
+                            continue;
+                        }
+                    };
+                    let first = seen_fields[index] & flag == 0;
+                    seen_fields[index] |= flag;
+                    let shortcut = &mut shortcuts[index];
+                    match field {
+                        "label" => {
+                            shortcut.label = first.then(|| shortcut_string(value, 64)).flatten()
+                        }
+                        "target" => {
+                            shortcut.target = first.then(|| shortcut_string(value, 2048)).flatten()
+                        }
+                        _ => shortcut.icon = first && scalar == "true",
+                    }
+                }
             }
         }
         Some(Self {
@@ -233,8 +334,32 @@ impl Layout {
             media_visible: media_visible.unwrap_or(true),
             f1_position: parse_position(f1_x, f1_y)?,
             f1_visible: f1_visible.unwrap_or(true),
+            launcher_position: parse_position(launcher_x, launcher_y)?,
+            launcher_visible: launcher_visible.unwrap_or(true),
+            shortcuts,
         })
     }
+}
+
+fn write_string(config: &mut String, key: &str, text: &str) {
+    let _ = write!(config, "{key} = \"");
+    for ch in text.chars() {
+        match ch {
+            '"' => config.push_str("\\\""),
+            '\\' => config.push_str("\\\\"),
+            '\t' => config.push_str("\\t"),
+            ch => config.push(ch),
+        }
+    }
+    config.push_str("\"\n");
+}
+
+fn shortcut_string(value: &str, limit: usize) -> Option<String> {
+    let text = parse_string(value)?;
+    (!text.trim().is_empty()
+        && text.encode_utf16().count() <= limit
+        && !text.chars().any(char::is_control))
+    .then_some(text)
 }
 
 fn parse_position(x: Option<i32>, y: Option<i32>) -> Option<Option<Point>> {
@@ -339,6 +464,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parses_launcher_slots_and_preserves_quoted_values() {
+        let layout = Layout::parse(
+            r#"
+launcher_x = -335
+launcher_y = 52
+launcher_visible = false
+launcher_1_label = "Notes"
+launcher_1_target = 'C:\Dev Tools\notes.exe'
+launcher_2_label = "Calendar"
+launcher_2_target = "https://example.org/#today"
+launcher_2_icon = false
+launcher_4_label = ""
+launcher_4_target = ''
+"#,
+        )
+        .unwrap();
+        assert_eq!(layout.launcher_position, Some(Point { x: -335, y: 52 }));
+        assert!(!layout.launcher_visible);
+        assert_eq!(layout.shortcuts[0].label.as_deref(), Some("Notes"));
+        assert_eq!(
+            layout.shortcuts[0].target.as_deref(),
+            Some(r"C:\Dev Tools\notes.exe")
+        );
+        assert!(layout.shortcuts[0].icon);
+        assert_eq!(
+            layout.shortcuts[1].target.as_deref(),
+            Some("https://example.org/#today")
+        );
+        assert!(!layout.shortcuts[1].icon);
+        assert_eq!(layout.shortcuts[2], Shortcut::default());
+        assert_eq!(layout.shortcuts[3], Shortcut::default());
+        assert_eq!(Layout::parse(&layout.to_toml()), Some(layout));
+    }
+
+    #[test]
+    fn rejects_bad_launcher_values_without_losing_other_settings() {
+        let config = format!(
+            "visible = false\nlauncher_1_label = \"Missing target\"\nlauncher_1_target = broken\nlauncher_2_label = \"{}\"\nlauncher_2_target = \"{}\"\nlauncher_3_label = 'Duplicate'\nlauncher_3_target = 'https://example.org'\nlauncher_3_target = 'https://example.com'\nlauncher_4_label = \"Bad\\tescape\"\n",
+            "L".repeat(65),
+            "T".repeat(2049),
+        );
+        let layout = Layout::parse(&config).unwrap();
+        assert!(!layout.visible);
+        assert_eq!(layout.shortcuts[0].label.as_deref(), Some("Missing target"));
+        assert_eq!(layout.shortcuts[0].target, None);
+        assert_eq!(layout.shortcuts[1], Shortcut::default());
+        assert_eq!(layout.shortcuts[2].target, None);
+        assert_eq!(layout.shortcuts[3].label, None);
+    }
+
+    #[test]
     fn parses_and_round_trips_saved_layout() {
         let layout = Layout {
             position: Some(Point { x: -1840, y: 72 }),
@@ -352,6 +528,7 @@ mod tests {
             media_visible: true,
             f1_position: None,
             f1_visible: true,
+            ..Layout::default()
         };
         assert_eq!(
             Layout::parse("# clock\r\n y = +72\r\nvisible = false\r\nx = -1840 # left monitor\r\n"),
@@ -397,6 +574,31 @@ mod tests {
         ] {
             assert_eq!(Layout::parse(input), None, "{input:?}");
         }
+    }
+
+    #[test]
+    fn ignores_unknown_keys_but_keeps_valid_known_values() {
+        let layout = Layout::parse(
+            "x = 10
+y = 20
+visible = false
+future_feature = true
+launcher_5_target = 'C:\\should-not-break.exe'
+launcher_1_label = \"Notes\"
+launcher_1_target = 'C:\\Tools\\notes.exe'
+launcher_2_icon = maybe
+",
+        )
+        .unwrap();
+        assert_eq!(layout.position, Some(Point { x: 10, y: 20 }));
+        assert!(!layout.visible);
+        assert_eq!(layout.shortcuts[0].label.as_deref(), Some("Notes"));
+        assert_eq!(
+            layout.shortcuts[0].target.as_deref(),
+            Some(r"C:\Tools\notes.exe")
+        );
+        assert!(!layout.shortcuts[1].icon);
+        assert_eq!(layout.shortcuts[2], Shortcut::default());
     }
 
     #[test]

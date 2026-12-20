@@ -17,7 +17,7 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUnini
 use windows::core::AgileReference;
 
 mod artwork;
-mod source_icon;
+pub(crate) mod source_icon;
 
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
 const WINDOWS_EPOCH_OFFSET: u64 = 11_644_473_600;

@@ -3,11 +3,17 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod autostart;
+#[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 mod f1_widget;
 #[cfg(windows)]
 mod glass;
+#[cfg(windows)]
+mod launcher;
+#[cfg(windows)]
+mod launcher_widget;
 #[cfg(windows)]
 mod layout;
 #[cfg(windows)]

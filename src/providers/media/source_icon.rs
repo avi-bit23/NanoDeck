@@ -66,8 +66,14 @@ pub(super) fn load(id: &str) -> Option<Pixels> {
         return Some(icon);
     }
 
-    let executable = local_executable(id)?;
-    let name: Vec<_> = executable.as_os_str().encode_wide().chain([0]).collect();
+    for_path(&local_executable(id)?)
+}
+
+pub(crate) fn for_path(path: &Path) -> Option<Pixels> {
+    let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    if name[..name.len() - 1].contains(&0) {
+        return None;
+    }
     let mut item = null_mut();
     // SAFETY: The path is NUL-terminated and the Shell writes an owned interface pointer on success.
     let result = unsafe {

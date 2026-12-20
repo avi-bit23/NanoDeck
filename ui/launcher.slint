@@ -1,0 +1,129 @@
+import { Theme } from "theme.slint";
+import { LayoutOutline } from "card.slint";
+
+export struct LauncherSlot {
+    label: string,
+    icon: image,
+    has-icon: bool,
+    failed: bool,
+}
+
+component ShortcutTile inherits Rectangle {
+    in property <LauncherSlot> slot;
+    border-radius: Theme.button-radius;
+    background: root.slot.label == "" ? Theme.transparent : Theme.media-art-surface;
+
+    if root.slot.label == "": Text {
+        width: parent.width;
+        height: parent.height;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        text: "Add in config.toml";
+        color: Theme.muted-text;
+        font-size: Theme.launcher-hint-font-size;
+    }
+
+    if root.slot.label != "": HorizontalLayout {
+        padding: Theme.card-gap;
+        spacing: Theme.card-gap;
+        alignment: start;
+
+        Rectangle {
+            width: Theme.launcher-icon-size;
+            Image {
+                source: root.slot.icon;
+                visible: root.slot.has-icon;
+                y: (parent.height - self.height) / 2;
+                width: parent.width;
+                height: self.width;
+                image-fit: contain;
+            }
+            if !root.slot.has-icon: Path {
+                y: (parent.height - self.height) / 2;
+                width: parent.width;
+                height: self.width;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                fill: Theme.media-secondary-text;
+                commands: "M5 5 H12 V7 H7 V17 H17 V12 H19 V19 H5 Z M13 5 H19 V11 H17 V8.4 L11 14.4 L9.6 13 L15.6 7 H13 Z";
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: root.slot.label;
+                color: Theme.primary-text;
+                overflow: elide;
+            }
+            if root.slot.failed: Text {
+                text: "Couldn't open";
+                color: Theme.alert-orange;
+                font-size: Theme.launcher-hint-font-size;
+            }
+        }
+    }
+}
+
+export component LauncherWindow inherits Window {
+    in property <[LauncherSlot]> slots;
+    in property <image> glass-image;
+    in property <bool> editing;
+
+    out property <length> widget-width: Theme.card-width;
+    out property <length> widget-height: Theme.launcher-height;
+    out property <length> glass-radius: Theme.card-radius;
+    out property <color> glass-highlight: Theme.glass-highlight;
+    out property <color> glass-surface: Theme.glass-surface;
+    out property <color> glass-base: Theme.glass-base;
+    out property <float> glass-highlight-stop: Theme.glass-highlight-stop;
+    out property <length> slot-left: Theme.card-padding;
+    out property <length> slot-top: Theme.card-padding + Theme.launcher-heading-height + Theme.card-gap;
+    out property <length> slot-width: Theme.button-width;
+    out property <length> slot-height: Theme.launcher-slot-height;
+    out property <length> slot-gap: Theme.card-gap;
+
+    title: "NanoDeck";
+    width: root.widget-width;
+    height: root.widget-height;
+    no-frame: true;
+    background: Theme.transparent;
+    default-font-family: Theme.label-font-family;
+    default-font-size: Theme.label-font-size;
+
+    Image {
+        source: root.glass-image;
+        width: parent.width;
+        height: parent.height;
+    }
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: root.glass-radius;
+        border-width: Theme.card-border-width;
+        border-color: Theme.glass-border;
+
+        Text {
+            x: Theme.card-padding;
+            y: Theme.card-padding;
+            height: Theme.launcher-heading-height;
+            text: "Launcher";
+            color: Theme.primary-text;
+            font-size: Theme.launcher-heading-font-size;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        for slot[index] in root.slots: ShortcutTile {
+            x: root.slot-left + (index == 1 || index == 3 ? root.slot-width + root.slot-gap : 0px);
+            y: root.slot-top + (index >= 2 ? root.slot-height + root.slot-gap : 0px);
+            width: root.slot-width;
+            height: root.slot-height;
+            slot: slot;
+        }
+    }
+    if root.editing: LayoutOutline {
+        width: root.widget-width;
+        height: root.widget-height;
+    }
+}

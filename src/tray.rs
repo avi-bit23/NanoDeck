@@ -8,7 +8,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use slint::{EventLoopError, platform::EventLoopProxy};
 
+use crate::autostart;
 use crate::f1_widget::F1Update;
+use crate::launcher_widget::LauncherUpdate;
 use crate::win32::{Hwnd, Point, Rect, error, instance};
 
 const WM_NULL: u32 = 0;
@@ -24,6 +26,7 @@ const TRAY_CALLBACK: u32 = 0x8001;
 const CLOCK_TIMER: usize = 1;
 const TELEMETRY_TIMER: usize = 2;
 const F1_TIMER: usize = 3;
+const LAUNCHER_ERROR_TIMER: usize = 4;
 
 const TRAY_ICON: u32 = 1;
 const IDI_APPLICATION: usize = 32512;
@@ -44,6 +47,7 @@ const TPM_RIGHTBUTTON: u32 = 0x0002;
 const TPM_NONOTIFY: u32 = 0x0080;
 const TPM_RETURNCMD: u32 = 0x0100;
 const MF_CHECKED: u32 = 0x0008;
+const MF_GRAYED: u32 = 0x0001;
 const MENU_TOGGLE: usize = 1;
 const MENU_QUIT: usize = 2;
 const MENU_EDIT: usize = 3;
@@ -53,6 +57,8 @@ const MENU_SECONDS: usize = 6;
 const MENU_TELEMETRY: usize = 7;
 const MENU_MEDIA: usize = 8;
 const MENU_F1: usize = 9;
+const MENU_LAUNCHER: usize = 10;
+const MENU_AUTOSTART: usize = 11;
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
@@ -62,6 +68,7 @@ thread_local! {
     static TELEMETRY_VISIBLE: Cell<bool> = const { Cell::new(true) };
     static MEDIA_VISIBLE: Cell<bool> = const { Cell::new(true) };
     static F1_VISIBLE: Cell<bool> = const { Cell::new(true) };
+    static LAUNCHER_VISIBLE: Cell<bool> = const { Cell::new(true) };
     static CLOCK_PREFERENCES: Cell<crate::layout::ClockPreferences> = Cell::new(crate::layout::ClockPreferences::default());
 }
 
@@ -70,11 +77,15 @@ pub enum Event {
     ToggleTelemetry,
     ToggleMedia,
     ToggleF1,
+    ToggleLauncher,
+    ToggleAutostart,
     Quit,
     Clock,
     Telemetry,
     F1Tick,
     F1Data(F1Update),
+    LauncherErrorTick,
+    LauncherData(LauncherUpdate),
     ShellChanged,
     ToggleEdit,
     ResetLayout,
@@ -92,6 +103,7 @@ pub enum Event {
 enum LoopRequest {
     Invoke(Box<dyn FnOnce() + Send>),
     F1Data(F1Update),
+    LauncherData(LauncherUpdate),
     Quit,
 }
 
@@ -104,6 +116,10 @@ pub struct TrayProxy {
 impl TrayProxy {
     pub fn f1_data(&self, update: F1Update) -> Result<(), EventLoopError> {
         self.post(LoopRequest::F1Data(update))
+    }
+
+    pub fn launcher_update(&self, update: LauncherUpdate) -> Result<(), EventLoopError> {
+        self.post(LoopRequest::LauncherData(update))
     }
 
     fn post(&self, request: LoopRequest) -> Result<(), EventLoopError> {
@@ -221,6 +237,7 @@ impl Tray {
                 return Ok(match request {
                     LoopRequest::Invoke(callback) => Event::Invoke(callback),
                     LoopRequest::F1Data(update) => Event::F1Data(update),
+                    LoopRequest::LauncherData(update) => Event::LauncherData(update),
                     LoopRequest::Quit => Event::Quit,
                 });
             }
@@ -252,6 +269,10 @@ impl Tray {
         self.schedule(F1_TIMER, 60_000)
     }
 
+    pub fn schedule_launcher_error(&self, delay_ms: u32) -> io::Result<()> {
+        self.schedule(LAUNCHER_ERROR_TIMER, delay_ms)
+    }
+
     fn schedule(&self, timer: usize, delay_ms: u32) -> io::Result<()> {
         // SAFETY: The tray HWND belongs to this thread. No callback pointer is supplied.
         if unsafe { SetTimer(self.window, timer, delay_ms, None) } == 0 {
@@ -272,6 +293,10 @@ impl Tray {
         stop_timer(self.window, F1_TIMER);
     }
 
+    pub fn stop_launcher_error(&self) {
+        stop_timer(self.window, LAUNCHER_ERROR_TIMER);
+    }
+
     pub fn set_telemetry_visible(&self, visible: bool) {
         TELEMETRY_VISIBLE.set(visible);
     }
@@ -282,6 +307,10 @@ impl Tray {
 
     pub fn set_f1_visible(&self, visible: bool) {
         F1_VISIBLE.set(visible);
+    }
+
+    pub fn set_launcher_visible(&self, visible: bool) {
+        LAUNCHER_VISIBLE.set(visible);
     }
 
     pub fn proxy(&self) -> TrayProxy {
@@ -303,6 +332,7 @@ impl Drop for Tray {
         self.stop_clock();
         self.stop_telemetry();
         self.stop_f1();
+        self.stop_launcher_error();
         // SAFETY: The live tray HWND and registered class belong to the current thread.
         unsafe {
             Shell_NotifyIconW(NIM_DELETE, &icon);
@@ -342,6 +372,10 @@ extern "system" fn window_proc(window: Hwnd, message: u32, wparam: usize, lparam
         WM_TIMER if wparam == F1_TIMER => {
             stop_timer(window, F1_TIMER);
             EVENTS.with_borrow_mut(|events| events.push_back(Event::F1Tick));
+        }
+        WM_TIMER if wparam == LAUNCHER_ERROR_TIMER => {
+            stop_timer(window, LAUNCHER_ERROR_TIMER);
+            EVENTS.with_borrow_mut(|events| events.push_back(Event::LauncherErrorTick));
         }
         taskbar_created if taskbar_created != 0 && taskbar_created == TASKBAR_CREATED.get() => {
             let _ = register_icon(window);
@@ -414,6 +448,20 @@ fn show_menu(window: Hwnd) {
     } else {
         "Show F1 Countdown"
     });
+    let launcher = wide(if LAUNCHER_VISIBLE.get() {
+        "Hide Launcher"
+    } else {
+        "Show Launcher"
+    });
+    let start_with_windows = wide("Start with Windows");
+    let autostart_flags = match autostart::enabled() {
+        Ok(true) => MF_CHECKED,
+        Ok(false) => 0,
+        Err(error) => {
+            eprintln!("NanoDeck: could not read Start with Windows: {error}");
+            MF_GRAYED
+        }
+    };
     let edit = wide("Edit Layout");
     let reset = wide("Reset Layout");
     let quit = wide("Quit");
@@ -443,6 +491,7 @@ fn show_menu(window: Hwnd) {
             && AppendMenuW(menu, 0, MENU_TELEMETRY, telemetry.as_ptr()) != 0
             && AppendMenuW(menu, 0, MENU_MEDIA, media.as_ptr()) != 0
             && AppendMenuW(menu, 0, MENU_F1, f1.as_ptr()) != 0
+            && AppendMenuW(menu, 0, MENU_LAUNCHER, launcher.as_ptr()) != 0
             && AppendMenuW(menu, edit_flags, MENU_EDIT, edit.as_ptr()) != 0
             && AppendMenuW(menu, 0, MENU_RESET, reset.as_ptr()) != 0
             && AppendMenuW(
@@ -452,6 +501,12 @@ fn show_menu(window: Hwnd) {
                 twelve_hour.as_ptr(),
             ) != 0
             && AppendMenuW(menu, seconds_flags, MENU_SECONDS, seconds.as_ptr()) != 0
+            && AppendMenuW(
+                menu,
+                autostart_flags,
+                MENU_AUTOSTART,
+                start_with_windows.as_ptr(),
+            ) != 0
             && AppendMenuW(menu, 0, MENU_QUIT, quit.as_ptr()) != 0
     };
     let selected = match (populated, menu_position(window)) {
@@ -480,6 +535,8 @@ fn show_menu(window: Hwnd) {
         MENU_TELEMETRY => Some(Event::ToggleTelemetry),
         MENU_MEDIA => Some(Event::ToggleMedia),
         MENU_F1 => Some(Event::ToggleF1),
+        MENU_LAUNCHER => Some(Event::ToggleLauncher),
+        MENU_AUTOSTART => Some(Event::ToggleAutostart),
         MENU_EDIT => Some(Event::ToggleEdit),
         MENU_RESET => Some(Event::ResetLayout),
         MENU_CLOCK_12H => Some(Event::ToggleTwelveHour),
