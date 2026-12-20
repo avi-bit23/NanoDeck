@@ -7,7 +7,6 @@ use slint::{ComponentHandle, PlatformError};
 
 use crate::app::{Surface, WidgetPlatform};
 use crate::desktop::DesktopWidget;
-use crate::glass::glass_image;
 use crate::providers::f1::{self, Countdown, FAILURE_BACKOFF, REFRESH_INTERVAL, Schedule};
 use crate::tray::Tray;
 use crate::win32::Point;
@@ -45,16 +44,6 @@ impl F1Widget {
             component.get_widget_width(),
             component.get_widget_height(),
         );
-        component.set_glass_image(glass_image(
-            (surface.size.width, surface.size.height),
-            [
-                component.get_glass_highlight(),
-                component.get_glass_surface(),
-                component.get_glass_base(),
-            ],
-            component.get_glass_highlight_stop(),
-            component.get_glass_radius(),
-        ));
         component.show()?;
         Ok(Self {
             surface,
@@ -68,7 +57,10 @@ impl F1Widget {
     }
 
     pub fn card_size(&self) -> (i32, i32) {
-        self.surface.dimensions()
+        (
+            self.surface.size.width as i32,
+            self.component.get_card_height() as i32,
+        )
     }
 
     pub fn create_desktop_window(
@@ -78,7 +70,7 @@ impl F1Widget {
     ) -> io::Result<DesktopWidget> {
         DesktopWidget::new(
             self.surface.size.width,
-            self.surface.size.height,
+            self.card_size().1 as u32,
             default,
             saved,
             &[],
@@ -90,6 +82,7 @@ impl F1Widget {
     }
 
     pub fn present(&mut self, desktop: &mut DesktopWidget) -> io::Result<()> {
+        desktop.resize_height(self.card_size().1 as u32)?;
         self.surface.present(desktop, self.component.get_editing())
     }
 
@@ -189,7 +182,7 @@ impl F1Widget {
             self.component.set_grand_prix("F1 next session".into());
             self.component.set_venue("".into());
         }
-        let (session, text, timed) = match schedule.countdown(now) {
+        let (session, text, timed, season_over) = match schedule.countdown(now) {
             Countdown::Upcoming(kind, minutes) => (
                 kind.name(),
                 format!(
@@ -199,11 +192,12 @@ impl F1Widget {
                     minutes % 60
                 ),
                 true,
+                false,
             ),
-            Countdown::Live(kind) => (kind.name(), "Live now".into(), false),
-            Countdown::MissingTime => ("", "Session time to be announced".into(), false),
-            Countdown::WeekendFinished => ("", "Awaiting next round".into(), false),
-            Countdown::SeasonOver => ("", "Season over".into(), false),
+            Countdown::Live(kind) => (kind.name(), "Live now".into(), false, false),
+            Countdown::MissingTime => ("", "Session time to be announced".into(), false, false),
+            Countdown::WeekendFinished => ("", "Awaiting next round".into(), false, false),
+            Countdown::SeasonOver => ("", "Season over".into(), false, true),
         };
         if self.component.get_session() != session {
             self.component.set_session(session.into());
@@ -213,6 +207,9 @@ impl F1Widget {
         }
         if self.component.get_timed_countdown() != timed {
             self.component.set_timed_countdown(timed);
+        }
+        if self.component.get_season_over() != season_over {
+            self.component.set_season_over(season_over);
         }
         let age = schedule.age(now).as_secs() / 60;
         let updated = match age {
@@ -247,10 +244,24 @@ mod tests {
             updated_at: 0,
         })));
         widget.receive(F1Update::Fetched(None));
+        assert_eq!(widget.card_size(), (340, 164));
         widget.update_labels(1800);
         assert_eq!(widget.component.get_countdown().as_str(), "Season over");
         assert_eq!(widget.component.get_updated().as_str(), "Updated 30m ago");
+        assert_eq!(widget.card_size(), (340, 112));
         assert!(widget.surface.draw());
+        let width = widget.surface.size.width as usize;
+        let compact = widget.card_size().1 as usize;
+        assert!(
+            widget.surface.pixels()[..compact * width]
+                .iter()
+                .any(|pixel| pixel.alpha > 0)
+        );
+        assert!(
+            widget.surface.pixels()[compact * width..]
+                .iter()
+                .all(|pixel| pixel.alpha == 0)
+        );
         widget.update_labels(1800);
         assert!(!widget.surface.draw());
     }

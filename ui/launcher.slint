@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { LayoutOutline } from "card.slint";
+import { Card, LayoutOutline } from "card.slint";
 
 export struct LauncherSlot {
     label: string,
@@ -8,20 +8,37 @@ export struct LauncherSlot {
     failed: bool,
 }
 
-component ShortcutTile inherits Rectangle {
-    in property <LauncherSlot> slot;
-    border-radius: Theme.button-radius;
-    background: root.slot.label == "" ? Theme.transparent : Theme.media-art-surface;
+component AddAppButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    width: Theme.launcher-add-width;
+    height: Theme.launcher-add-height;
+    border-radius: self.height / 2;
+    border-width: Theme.card-border-width;
+    border-color: Theme.card-border;
+    background: root.pressed ? Theme.control-pressed : (root.hovered ? Theme.control-hover : Theme.control-surface);
 
-    if root.slot.label == "": Text {
-        width: parent.width;
+    Text {
+        x: Theme.card-gap;
+        y: 0px;
+        width: parent.width - 2 * Theme.card-gap;
         height: parent.height;
         horizontal-alignment: center;
         vertical-alignment: center;
-        text: "Add in config.toml";
-        color: Theme.muted-text;
+        text: root.label;
+        color: root.hovered || root.pressed ? Theme.primary-text : Theme.muted-text;
         font-size: Theme.launcher-hint-font-size;
+        overflow: elide;
     }
+}
+
+component ShortcutTile inherits Rectangle {
+    in property <LauncherSlot> slot;
+    border-width: root.slot.label == "" ? Theme.card-border-width : 0px;
+    border-color: Theme.card-border;
+    border-radius: Theme.button-radius;
+    background: root.slot.label == "" ? Theme.transparent : Theme.media-art-surface;
 
     if root.slot.label != "": HorizontalLayout {
         padding: Theme.card-gap;
@@ -68,21 +85,22 @@ component ShortcutTile inherits Rectangle {
 
 export component LauncherWindow inherits Window {
     in property <[LauncherSlot]> slots;
-    in property <image> glass-image;
+    in property <bool> has-empty-slot;
+    in property <bool> add-hovered;
+    in property <bool> add-pressed;
     in property <bool> editing;
 
     out property <length> widget-width: Theme.card-width;
     out property <length> widget-height: Theme.launcher-height;
-    out property <length> glass-radius: Theme.card-radius;
-    out property <color> glass-highlight: Theme.glass-highlight;
-    out property <color> glass-surface: Theme.glass-surface;
-    out property <color> glass-base: Theme.glass-base;
-    out property <float> glass-highlight-stop: Theme.glass-highlight-stop;
     out property <length> slot-left: Theme.card-padding;
     out property <length> slot-top: Theme.card-padding + Theme.launcher-heading-height + Theme.card-gap;
     out property <length> slot-width: Theme.button-width;
     out property <length> slot-height: Theme.launcher-slot-height;
     out property <length> slot-gap: Theme.card-gap;
+    out property <length> add-width: Theme.launcher-add-width;
+    out property <length> add-height: Theme.launcher-add-height;
+    out property <length> add-left: root.widget-width - Theme.card-padding - root.add-width;
+    out property <length> add-top: Theme.card-padding + (Theme.launcher-heading-height - root.add-height) / 2;
 
     title: "NanoDeck";
     width: root.widget-width;
@@ -92,17 +110,11 @@ export component LauncherWindow inherits Window {
     default-font-family: Theme.label-font-family;
     default-font-size: Theme.label-font-size;
 
-    Image {
-        source: root.glass-image;
+    Card {
+        x: 0px;
+        y: 0px;
         width: parent.width;
         height: parent.height;
-    }
-    Rectangle {
-        width: parent.width;
-        height: parent.height;
-        border-radius: root.glass-radius;
-        border-width: Theme.card-border-width;
-        border-color: Theme.glass-border;
 
         Text {
             x: Theme.card-padding;
@@ -113,6 +125,13 @@ export component LauncherWindow inherits Window {
             font-size: Theme.launcher-heading-font-size;
             font-weight: 600;
             vertical-alignment: center;
+        }
+        if root.has-empty-slot: AddAppButton {
+            x: root.add-left;
+            y: root.add-top;
+            label: "+ Add app";
+            hovered: root.add-hovered;
+            pressed: root.add-pressed;
         }
         for slot[index] in root.slots: ShortcutTile {
             x: root.slot-left + (index == 1 || index == 3 ? root.slot-width + root.slot-gap : 0px);

@@ -9,11 +9,13 @@ const BYTES_PER_TENTH_GB: f64 = 100_000_000.0;
 const BATTERY_LOW: u8 = 2;
 const BATTERY_CRITICAL: u8 = 4;
 const NO_BATTERY: u8 = 128;
+const AC_ONLINE: u8 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Level {
     pub percent: u8,
     pub warning: bool,
+    pub charging: bool,
 }
 
 impl Level {
@@ -22,6 +24,7 @@ impl Level {
         Self {
             percent: percent.round() as u8,
             warning: percent > HIGH_LOAD,
+            charging: false,
         }
     }
 
@@ -115,13 +118,18 @@ pub(crate) fn read_battery() -> Option<Level> {
     let mut status = SYSTEM_POWER_STATUS::default();
     // SAFETY: `status` is writable storage for the SYSTEM_POWER_STATUS output.
     unsafe { GetSystemPowerStatus(&mut status) }.ok()?;
-    battery_level(status.BatteryFlag, status.BatteryLifePercent)
+    battery_level(
+        status.BatteryFlag,
+        status.BatteryLifePercent,
+        status.ACLineStatus,
+    )
 }
 
-fn battery_level(flags: u8, percent: u8) -> Option<Level> {
+fn battery_level(flags: u8, percent: u8, ac_line_status: u8) -> Option<Level> {
     (flags & NO_BATTERY == 0 && percent <= 100).then_some(Level {
         percent,
         warning: flags & (BATTERY_LOW | BATTERY_CRITICAL) != 0,
+        charging: ac_line_status == AC_ONLINE,
     })
 }
 
@@ -140,7 +148,14 @@ mod tests {
             (110.0, 100, true),
         ] {
             let level = Level::utilization(input);
-            assert_eq!(level, Level { percent, warning });
+            assert_eq!(
+                level,
+                Level {
+                    percent,
+                    warning,
+                    charging: false,
+                }
+            );
             assert_eq!(level.label(), format!("{percent}%"));
         }
     }
@@ -156,12 +171,15 @@ mod tests {
 
     #[test]
     fn battery_rejects_unknown_and_marks_windows_low_or_critical() {
-        assert!(battery_level(NO_BATTERY | BATTERY_LOW, 0).is_none());
-        assert!(battery_level(255, 50).is_none());
-        assert!(battery_level(0, 255).is_none());
-        assert!(battery_level(BATTERY_LOW | 8, 30).unwrap().warning);
-        assert!(battery_level(BATTERY_CRITICAL, 0).unwrap().warning);
-        assert!(!battery_level(1, 100).unwrap().warning);
+        assert!(battery_level(NO_BATTERY | BATTERY_LOW, 0, AC_ONLINE).is_none());
+        assert!(battery_level(255, 50, AC_ONLINE).is_none());
+        assert!(battery_level(0, 255, AC_ONLINE).is_none());
+        assert!(battery_level(BATTERY_LOW | 8, 30, 0).unwrap().warning);
+        assert!(battery_level(BATTERY_CRITICAL, 0, 0).unwrap().warning);
+        assert!(!battery_level(1, 100, 0).unwrap().warning);
+        assert!(battery_level(1, 100, AC_ONLINE).unwrap().charging);
+        assert!(!battery_level(1, 100, 0).unwrap().charging);
+        assert!(!battery_level(1, 100, 255).unwrap().charging);
     }
 
     #[test]

@@ -362,6 +362,24 @@ fn save_layout(path: Option<&Path>, layout: &Layout) {
     }
 }
 
+fn relayout_defaults(
+    widgets: &Widgets,
+    telemetry: &TelemetryWidget,
+    media: &MediaWidget,
+    f1: &F1Widget,
+    launcher: &LauncherWidget,
+    desktops: [&DesktopWidget; 6],
+    positions: [&mut Option<Point>; 6],
+) -> std::io::Result<()> {
+    let defaults = widgets.defaults(telemetry, media, f1, launcher)?;
+    for ((window, saved), default) in desktops.into_iter().zip(positions).zip(defaults) {
+        if saved.is_none() {
+            window.move_to(default)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn run() -> Result<(), Box<dyn Error>> {
     let path = Layout::path();
     let path = path.as_deref();
@@ -590,6 +608,22 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     )?;
                 }
             }
+            Event::ButtonPointer {
+                window,
+                point,
+                pressed,
+            } => {
+                if !editing && layout.launcher_visible {
+                    let over_add = launcher_desktop
+                        .button_at_point(window, point)
+                        .is_some_and(|button| launcher.is_add_button(Some(button)));
+                    launcher.set_add_pointer(
+                        over_add,
+                        pressed && over_add,
+                        &mut launcher_desktop,
+                    )?;
+                }
+            }
             Event::ButtonReleased { window, start, end } if !editing => {
                 if layout.visible
                     && let Some(button) = pomodoro_desktop.button_click(window, start, end)
@@ -628,11 +662,51 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 layout.clock,
                 &mut timer,
             )?,
-            Event::F1Tick if layout.f1_visible => f1.tick(&mut f1_desktop, &tray)?,
+            Event::F1Tick if layout.f1_visible => {
+                let before = f1.card_size();
+                f1.tick(&mut f1_desktop, &tray)?;
+                if before != f1.card_size() {
+                    relayout_defaults(
+                        &widgets,
+                        &telemetry,
+                        &media,
+                        &f1,
+                        &launcher,
+                        [
+                            &desktop,
+                            &pomodoro_desktop,
+                            &telemetry_desktop,
+                            &media_desktop,
+                            &f1_desktop,
+                            &launcher_desktop,
+                        ],
+                        layout.positions(),
+                    )?;
+                }
+            }
             Event::F1Data(update) => {
                 f1.receive(update);
                 if layout.f1_visible {
+                    let before = f1.card_size();
                     f1.update(&mut f1_desktop, &tray)?;
+                    if before != f1.card_size() {
+                        relayout_defaults(
+                            &widgets,
+                            &telemetry,
+                            &media,
+                            &f1,
+                            &launcher,
+                            [
+                                &desktop,
+                                &pomodoro_desktop,
+                                &telemetry_desktop,
+                                &media_desktop,
+                                &f1_desktop,
+                                &launcher_desktop,
+                            ],
+                            layout.positions(),
+                        )?;
+                    }
                 }
             }
             Event::LauncherData(update) => {
@@ -649,22 +723,22 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 let before = telemetry.card_size();
                 telemetry.update(&mut telemetry_desktop, &tray)?;
                 if before != telemetry.card_size() {
-                    let defaults = widgets.defaults(&telemetry, &media, &f1, &launcher)?;
-                    let desktops = [
-                        &desktop,
-                        &pomodoro_desktop,
-                        &telemetry_desktop,
-                        &media_desktop,
-                        &f1_desktop,
-                        &launcher_desktop,
-                    ];
-                    for ((window, saved), default) in
-                        desktops.into_iter().zip(layout.positions()).zip(defaults)
-                    {
-                        if saved.is_none() {
-                            window.move_to(default)?;
-                        }
-                    }
+                    relayout_defaults(
+                        &widgets,
+                        &telemetry,
+                        &media,
+                        &f1,
+                        &launcher,
+                        [
+                            &desktop,
+                            &pomodoro_desktop,
+                            &telemetry_desktop,
+                            &media_desktop,
+                            &f1_desktop,
+                            &launcher_desktop,
+                        ],
+                        layout.positions(),
+                    )?;
                 }
             }
             Event::ShellChanged => {
@@ -757,6 +831,7 @@ mod tests {
                 bottom: 10 + height,
             };
             let rects = widgets.default_widget_rectangles(area, &telemetry, &media, &f1, &launcher);
+            let mut column_start = 0;
             for (index, rect) in rects.iter().enumerate() {
                 assert_eq!(
                     (rect.right - rect.left, rect.bottom - rect.top),
@@ -765,26 +840,24 @@ mod tests {
                 assert!(rect.left >= area.left + 24 && rect.top >= area.top + 24);
                 assert!(rect.right <= area.right - 24 && rect.bottom <= area.bottom - 24);
                 if height == stack_height {
-                    assert_eq!(rect.right, area.right - 24);
+                    assert_eq!(rect.right, area.right - 24 - if index == 0 { 2 } else { 0 });
                     if index > 0 {
                         assert_eq!(rect.left, rects[1].left);
                     }
                 }
                 if index == 0 {
-                    assert_eq!((rect.right, rect.top), (area.right - 24, area.top + 24));
+                    assert_eq!((rect.right, rect.top), (area.right - 26, area.top + 24));
                 } else {
                     let previous = rects[index - 1];
-                    if rect.right == previous.right {
-                        assert_eq!(rect.top, previous.bottom + 12);
-                    } else {
+                    if rect.top != previous.bottom + 12 {
                         assert_eq!(rect.top, area.top + 24);
-                        let column_left = rects[..index]
+                        let column_left = rects[column_start..index]
                             .iter()
-                            .filter(|other| other.right == previous.right)
                             .map(|other| other.left)
                             .min()
                             .unwrap();
                         assert_eq!(rect.right, column_left - 12);
+                        column_start = index;
                     }
                 }
                 for other in &rects[..index] {

@@ -139,6 +139,7 @@ fn metric(label: String, level: Level) -> Metric {
         value: label.into(),
         percent: i32::from(level.percent),
         warning: level.warning,
+        charging: level.charging,
     }
 }
 
@@ -169,10 +170,12 @@ mod tests {
             cpu: Some(Level {
                 percent: 86,
                 warning: true,
+                charging: false,
             }),
             battery: Some(Level {
                 percent: 75,
                 warning: false,
+                charging: true,
             }),
             ..Snapshot::default()
         };
@@ -196,5 +199,63 @@ mod tests {
                 .iter()
                 .all(|pixel| pixel.alpha == 0)
         );
+    }
+
+    #[test]
+    fn anchors_clamped_bars_at_the_row_start_and_shows_the_charging_mark() {
+        let platform = WidgetPlatform::install(None).unwrap();
+        let mut widget = TelemetryWidget::new(&platform).unwrap();
+        let battery = |charging| {
+            Some(Level {
+                percent: 50,
+                warning: false,
+                charging,
+            })
+        };
+        let sample = Snapshot {
+            cpu: Some(Level {
+                percent: 150,
+                warning: true,
+                charging: false,
+            }),
+            memory: None,
+            battery: battery(true),
+        };
+        assert!(widget.set_snapshot(sample));
+        assert!(widget.surface.draw());
+        let width = widget.surface.size.width as usize;
+        fn pixel(surface: &Surface, width: usize, x: usize, y: usize) -> [u8; 4] {
+            let p = surface.pixels()[y * width + x];
+            [p.red, p.green, p.blue, p.alpha]
+        }
+
+        // The CPU bar is clamped to the row: orange starts at the left padding and
+        // does not bleed past the 308 px track into the right card padding.
+        assert_eq!(pixel(&widget.surface, width, 20, 71), [255, 79, 0, 255]);
+        assert_eq!(pixel(&widget.surface, width, 320, 71), [255, 79, 0, 255]);
+        let card = pixel(&widget.surface, width, 10, 71);
+        assert_ne!(card, [255, 79, 0, 255]);
+        assert_eq!(pixel(&widget.surface, width, 326, 71), card);
+
+        // The 50% battery bar starts at the row's left edge and leaves the track
+        // exposed on the right, with the charging mark in the label gap.
+        assert_eq!(pixel(&widget.surface, width, 20, 143), [84, 36, 214, 255]);
+        assert_eq!(pixel(&widget.surface, width, 250, 143), [20, 18, 31, 255]);
+        let charge = |surface: &Surface| {
+            (74..85)
+                .flat_map(|x| (124..135).map(move |y| (x, y)))
+                .any(|(x, y)| {
+                    let [r, g, b, a] = pixel(surface, width, x, y);
+                    a == 255 && r > 170 && g > 170 && b > 180
+                })
+        };
+        assert!(charge(&widget.surface));
+
+        assert!(widget.set_snapshot(Snapshot {
+            battery: battery(false),
+            ..sample
+        }));
+        assert!(widget.surface.draw());
+        assert!(!charge(&widget.surface));
     }
 }

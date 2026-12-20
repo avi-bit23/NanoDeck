@@ -11,10 +11,16 @@ component TimerButton inherits Rectangle {
     border-radius: Theme.button-radius;
 
     Text {
+        x: Theme.card-gap;
+        y: 0px;
+        width: parent.width - 2 * Theme.card-gap;
+        height: parent.height;
         text: root.label;
         color: Theme.primary-text;
+        font-size: Theme.label-font-size;
         horizontal-alignment: center;
         vertical-alignment: center;
+        overflow: elide;
     }
 }
 

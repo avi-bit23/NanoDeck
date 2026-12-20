@@ -84,6 +84,43 @@ pub fn open(text: &str) -> io::Result<()> {
     }
 }
 
+pub fn open_config() -> io::Result<()> {
+    let path = crate::layout::Layout::path().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "APPDATA is unavailable for the NanoDeck config",
+        )
+    })?;
+    if !path.exists() {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, "# NanoDeck launcher shortcuts\n")?;
+    }
+    let mut parameters = vec![u16::from(b'"')];
+    parameters.extend(path.as_os_str().encode_wide());
+    parameters.push(u16::from(b'"'));
+    parameters.push(0);
+    let _apartment = ShellApartment::new()?;
+    // SAFETY: The target, verb, and quoted parameters are terminated UTF-16 and
+    // outlive the call. Notepad takes the config path as its single argument.
+    let result = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            w!("open").as_ptr(),
+            w!("notepad.exe").as_ptr(),
+            parameters.as_ptr(),
+            null(),
+            1,
+        )
+    } as isize;
+    if result > 32 {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("ShellExecuteW returned {result}")))
+    }
+}
+
 pub fn icon(text: &str) -> Option<Pixels> {
     let Target::File(path) = Target::parse(text)? else {
         return None;

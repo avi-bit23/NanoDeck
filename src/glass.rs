@@ -1,34 +1,4 @@
-use slint::{Color, Image, Rgba8Pixel, SharedPixelBuffer};
-
-pub fn glass_image(
-    (width, height): (u32, u32),
-    [highlight, surface, base]: [Color; 3],
-    stop: f32,
-    radius: f32,
-) -> Image {
-    // Slint's software renderer paints gradient fills without clipping rounded corners.
-    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
-    for (y, row) in buffer
-        .make_mut_slice()
-        .chunks_exact_mut(width as usize)
-        .enumerate()
-    {
-        let position = y as f32 / (height - 1) as f32;
-        let color = if position < stop {
-            surface.mix(&highlight, position / stop)
-        } else {
-            base.mix(&surface, (position - stop) / (1.0 - stop))
-        };
-        row.fill(Rgba8Pixel::new(
-            color.red(),
-            color.green(),
-            color.blue(),
-            color.alpha(),
-        ));
-    }
-    round_corners(&mut buffer, radius);
-    Image::from_rgba8(buffer)
-}
+use slint::{Rgba8Pixel, SharedPixelBuffer};
 
 pub fn round_corners(buffer: &mut SharedPixelBuffer<Rgba8Pixel>, radius: f32) {
     let width = buffer.width();

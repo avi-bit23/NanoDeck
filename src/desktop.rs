@@ -38,9 +38,11 @@ const WM_MOUSEACTIVATE: u32 = 0x0021;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
+const WM_MOUSELEAVE: u32 = 0x02a3;
 const WM_CAPTURECHANGED: u32 = 0x0215;
 const HTCLIENT: isize = 1;
 const MA_NOACTIVATE: isize = 3;
+const TME_LEAVE: u32 = 0x0002;
 const CLOCK_SUBCLASS: usize = 1;
 
 #[repr(C)]
@@ -63,6 +65,14 @@ struct BlendFunction {
     flags: u8,
     opacity: u8,
     alpha_format: u8,
+}
+
+#[repr(C)]
+struct TrackMouse {
+    size: u32,
+    flags: u32,
+    track: Hwnd,
+    hover_time: u32,
 }
 
 #[repr(C)]
@@ -102,6 +112,7 @@ unsafe extern "system" {
     fn GetMonitorInfoW(monitor: Handle, info: *mut MonitorInfo) -> i32;
     fn SystemParametersInfoW(action: u32, parameter: u32, data: *mut c_void, flags: u32) -> i32;
     fn GetCursorPos(point: *mut Point) -> i32;
+    fn TrackMouseEvent(event: *mut TrackMouse) -> i32;
     fn SetCapture(window: Hwnd) -> Hwnd;
     fn GetCapture() -> Hwnd;
     fn ReleaseCapture() -> i32;
@@ -256,6 +267,14 @@ impl DesktopWidget {
 
     pub fn owns(&self, window: Hwnd) -> bool {
         self.window == window
+    }
+
+    pub fn button_at_point(&self, window: Hwnd, point: Point) -> Option<usize> {
+        let buttons = self
+            .buttons
+            .as_ref()
+            .filter(|buttons| buttons.window == window && buttons.enabled)?;
+        button_at(&buttons.areas, point)
     }
 
     pub fn button_click(&self, window: Hwnd, start: Point, end: Point) -> Option<usize> {
@@ -480,6 +499,7 @@ impl DesktopWidget {
     fn hide_buttons(&self) -> io::Result<()> {
         if let Some(buttons) = &self.buttons {
             finish_button_press(buttons.window);
+            BUTTON_TRACKED.set(None);
             set_visibility(buttons.window, null_mut(), SWP_HIDEWINDOW | SWP_NOZORDER)?;
         }
         Ok(())
@@ -696,6 +716,7 @@ struct Drag {
 thread_local! {
     static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
     static BUTTON_PRESS: Cell<Option<(Hwnd, Point)>> = const { Cell::new(None) };
+    static BUTTON_TRACKED: Cell<Option<Hwnd>> = const { Cell::new(None) };
 }
 
 fn finish_button_press(window: Hwnd) -> Option<Point> {
@@ -720,6 +741,17 @@ fn client_point(lparam: isize) -> Point {
     }
 }
 
+fn queue_pointer(window: Hwnd, point: Point, pressed: bool) {
+    queue_event(
+        window,
+        Event::ButtonPointer {
+            window,
+            point,
+            pressed,
+        },
+    );
+}
+
 extern "system" fn buttons_proc(
     window: Hwnd,
     message: u32,
@@ -731,27 +763,50 @@ extern "system" fn buttons_proc(
     match message {
         WM_NCHITTEST => HTCLIENT,
         WM_MOUSEACTIVATE => MA_NOACTIVATE,
+        WM_MOUSEMOVE => {
+            if BUTTON_TRACKED.get() != Some(window) {
+                let mut track = TrackMouse {
+                    size: size_of::<TrackMouse>() as u32,
+                    flags: TME_LEAVE,
+                    track: window,
+                    hover_time: 0,
+                };
+                // SAFETY: `track` is valid writable storage sized for Windows.
+                if unsafe { TrackMouseEvent(&mut track) } != 0 {
+                    BUTTON_TRACKED.set(Some(window));
+                }
+            }
+            let pressed = BUTTON_PRESS.get().is_some_and(|(owner, _)| owner == window);
+            queue_pointer(window, client_point(lparam), pressed);
+            0
+        }
+        WM_MOUSELEAVE => {
+            if BUTTON_TRACKED.get() == Some(window) {
+                BUTTON_TRACKED.set(None);
+            }
+            queue_pointer(window, Point { x: -1, y: -1 }, false);
+            0
+        }
         WM_LBUTTONDOWN => {
+            let point = client_point(lparam);
             // SAFETY: SetCapture targets the input window on the current UI thread.
             unsafe { SetCapture(window) };
-            BUTTON_PRESS.set(Some((window, client_point(lparam))));
+            BUTTON_PRESS.set(Some((window, point)));
+            queue_pointer(window, point, true);
             0
         }
         WM_LBUTTONUP => {
+            let end = client_point(lparam);
             if let Some(start) = finish_button_press(window) {
-                queue_event(
-                    window,
-                    Event::ButtonReleased {
-                        window,
-                        start,
-                        end: client_point(lparam),
-                    },
-                );
+                queue_event(window, Event::ButtonReleased { window, start, end });
             }
+            queue_pointer(window, end, false);
             0
         }
         WM_CANCELMODE | WM_CAPTURECHANGED => {
-            finish_button_press(window);
+            if finish_button_press(window).is_some() {
+                queue_pointer(window, Point { x: -1, y: -1 }, false);
+            }
             0
         }
         // SAFETY: Forward the original subclass message and parameters.

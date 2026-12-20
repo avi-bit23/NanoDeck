@@ -61,7 +61,7 @@ export component ClockWindow inherits Window {
     if root.show-seconds: Pill {
         x: parent.width - self.width;
         y: 0px;
-        label: root.seconds;
+        label: root.seconds + "s";
     }
 
     for digit[index] in root.digits: Text {

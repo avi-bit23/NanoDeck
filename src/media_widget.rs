@@ -5,7 +5,7 @@ use slint::{ComponentHandle, Image, PlatformError, Rgba8Pixel, SharedPixelBuffer
 
 use crate::app::{Surface, WidgetPlatform};
 use crate::desktop::DesktopWidget;
-use crate::glass::{glass_image, round_corners};
+use crate::glass::round_corners;
 use crate::providers::media::{Action, MediaWorker, Pixels, Track};
 use crate::win32::{Point, Rect};
 
@@ -29,16 +29,6 @@ impl MediaWidget {
             component.get_widget_width(),
             component.get_widget_height(),
         );
-        component.set_glass_image(glass_image(
-            (surface.size.width, surface.size.height),
-            [
-                component.get_glass_highlight(),
-                component.get_glass_surface(),
-                component.get_glass_base(),
-            ],
-            component.get_glass_highlight_stop(),
-            component.get_glass_radius(),
-        ));
         component.show()?;
         Ok(Self {
             surface,

@@ -414,25 +414,45 @@ pub fn default_rectangles<const N: usize>(
     inset: i32,
     gap: i32,
 ) -> [Rect; N] {
-    let mut right = area.right - inset;
-    let mut top = area.top + inset;
     let bottom = area.bottom - inset;
-    let mut column_width = 0;
-    sizes.map(|(width, height)| {
-        if column_width > 0 && top + height > bottom {
-            right -= column_width + gap;
+    let mut columns = [0usize; N];
+    let mut tops = [0i32; N];
+    let mut top = area.top + inset;
+    let mut column = 0usize;
+    let mut column_has_item = false;
+    for (index, &(_, height)) in sizes.iter().enumerate() {
+        if column_has_item && top + height > bottom {
+            column += 1;
             top = area.top + inset;
-            column_width = 0;
         }
-        let rect = Rect {
-            left: right - width,
-            top,
-            right,
-            bottom: top + height,
-        };
-        top = rect.bottom + gap;
-        column_width = column_width.max(width);
-        rect
+        columns[index] = column;
+        tops[index] = top;
+        top = top + height + gap;
+        column_has_item = true;
+    }
+    let mut column_widths = [0i32; N];
+    for (index, &(width, _)) in sizes.iter().enumerate() {
+        let slot = &mut column_widths[columns[index]];
+        *slot = (*slot).max(width);
+    }
+    let mut column_rights = [0i32; N];
+    if N > 0 {
+        column_rights[0] = area.right - inset;
+        for index in 1..=column {
+            column_rights[index] = column_rights[index - 1] - column_widths[index - 1] - gap;
+        }
+    }
+    std::array::from_fn(|index| {
+        let (width, height) = sizes[index];
+        let column = columns[index];
+        let column_left = column_rights[column] - column_widths[column];
+        let left = column_left + (column_widths[column] - width) / 2;
+        Rect {
+            left,
+            top: tops[index],
+            right: left + width,
+            bottom: tops[index] + height,
+        }
     })
 }
 
@@ -619,6 +639,41 @@ launcher_2_icon = maybe
         );
         let inside = Point { x: -800, y: 80 };
         assert_eq!(clamp_position(inside, &area, 208, 56), inside);
+    }
+
+    #[test]
+    fn aligns_right_column_cards_and_centers_the_clock_in_the_column() {
+        let area = Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let sizes = [
+            (336, 192),
+            (340, 142),
+            (340, 162),
+            (340, 168),
+            (340, 164),
+            (340, 160),
+        ];
+        let rects = default_rectangles(area, sizes, 24, 12);
+        let right = area.right - 24;
+        assert_eq!((rects[0].left, rects[0].right), (right - 338, right - 2));
+        assert_eq!(rects[0].top, area.top + 24);
+        for (index, rect) in rects.iter().enumerate().skip(1) {
+            assert_eq!(rect.right - rect.left, 340);
+            if index <= 4 {
+                assert_eq!(rect.left, right - 340);
+                assert_eq!(rect.right, right);
+            }
+        }
+        for pair in rects[1..5].windows(2) {
+            assert_eq!(pair[1].top, pair[0].bottom + 12);
+        }
+        assert_eq!((rects[5].left, rects[5].right), (1204, 1544));
+        assert_eq!(rects[5].right, right - 340 - 12);
+        assert!(rects.iter().all(|rect| rect.right <= area.right - 24));
     }
 
     #[test]

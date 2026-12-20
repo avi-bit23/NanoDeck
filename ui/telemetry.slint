@@ -5,47 +5,72 @@ export struct Metric {
     value: string,
     percent: int,
     warning: bool,
+    charging: bool,
 }
 
 component MetricRow inherits Rectangle {
     in property <string> label;
     in property <Metric> metric;
+    out property <float> fraction: clamp(root.metric.percent / 100.0, 0.0, 1.0);
     height: Theme.telemetry-row-height;
 
     Text {
         x: 0px;
         y: 0px;
+        width: parent.width;
+        height: parent.height - Theme.telemetry-bar-height;
+        vertical-alignment: center;
+        font-size: Theme.label-font-size;
         text: root.label;
         color: Theme.muted-text;
+        overflow: elide;
+    }
+
+    if root.metric.charging: Path {
+        x: Theme.telemetry-charge-left;
+        y: (parent.height - Theme.telemetry-bar-height - self.height) / 2;
+        width: Theme.telemetry-charge-size;
+        height: self.width;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: Theme.telemetry-charging;
+        commands: "M13 2 L4 14 H11 L10 22 L20 9 H13 Z";
     }
 
     Digits {
         x: 0px;
         y: 0px;
         width: parent.width;
+        height: parent.height - Theme.telemetry-bar-height;
         horizontal-alignment: right;
+        vertical-alignment: center;
+        font-size: Theme.label-font-size;
         text: root.metric.value;
+        overflow: elide;
     }
 
     Rectangle {
+        x: 0px;
         y: parent.height - self.height;
         width: parent.width;
         height: Theme.telemetry-bar-height;
         border-radius: self.height / 2;
-        background: Theme.elevated-pill;
+        background: Theme.telemetry-bar-track;
 
         if root.metric.percent > 0: Rectangle {
-            width: parent.width * root.metric.percent / 100;
+            x: 0px;
+            y: 0px;
+            width: parent.width * root.fraction;
             height: parent.height;
             border-radius: self.height / 2;
-            background: root.metric.warning ? Theme.alert-orange : Theme.accent-violet;
+            background: root.metric.warning ? Theme.telemetry-bar-warning : Theme.telemetry-bar-normal;
         }
     }
 }
 
 export component TelemetryWindow inherits Window {
-    in property <Metric> cpu: { value: "—", percent: 0, warning: false };
-    in property <Metric> memory: { value: "—", percent: 0, warning: false };
+    in property <Metric> cpu: { value: "—", percent: 0, warning: false, charging: false };
+    in property <Metric> memory: { value: "—", percent: 0, warning: false, charging: false };
     in property <Metric> battery;
     in property <bool> has-battery;
     in property <bool> editing;

@@ -97,6 +97,11 @@ pub enum Event {
         start: Point,
         end: Point,
     },
+    ButtonPointer {
+        window: Hwnd,
+        point: Point,
+        pressed: bool,
+    },
     Invoke(Box<dyn FnOnce() + Send>),
 }
 

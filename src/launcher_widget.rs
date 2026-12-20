@@ -9,7 +9,6 @@ use slint::{
 
 use crate::app::{Surface, WidgetPlatform};
 use crate::desktop::DesktopWidget;
-use crate::glass::glass_image;
 use crate::launcher;
 use crate::layout::{SHORTCUT_COUNT, Shortcut};
 use crate::providers::media::Pixels;
@@ -31,6 +30,7 @@ pub struct LauncherWidget {
     launching: [bool; SHORTCUT_COUNT],
     errors: [Option<Instant>; SHORTCUT_COUNT],
     icons_requested: bool,
+    has_empty_slot: bool,
 }
 
 impl LauncherWidget {
@@ -45,16 +45,8 @@ impl LauncherWidget {
             component.get_widget_width(),
             component.get_widget_height(),
         );
-        component.set_glass_image(glass_image(
-            (surface.size.width, surface.size.height),
-            [
-                component.get_glass_highlight(),
-                component.get_glass_surface(),
-                component.get_glass_base(),
-            ],
-            component.get_glass_highlight_stop(),
-            component.get_glass_radius(),
-        ));
+        component.show()?;
+        let has_empty_slot = shortcuts.iter().any(|shortcut| shortcut.label.is_none());
         let tiles = Rc::new(VecModel::from(
             shortcuts
                 .iter()
@@ -67,6 +59,7 @@ impl LauncherWidget {
                 .collect::<Vec<_>>(),
         ));
         component.set_slots(tiles.clone().into());
+        component.set_has_empty_slot(has_empty_slot);
         component.show()?;
         Ok(Self {
             surface,
@@ -76,6 +69,7 @@ impl LauncherWidget {
             launching: [false; SHORTCUT_COUNT],
             errors: [None; SHORTCUT_COUNT],
             icons_requested: false,
+            has_empty_slot,
         })
     }
 
@@ -89,7 +83,8 @@ impl LauncherWidget {
         let width = self.component.get_slot_width() as i32;
         let height = self.component.get_slot_height() as i32;
         let gap = self.component.get_slot_gap() as i32;
-        self.shortcuts
+        let mut buttons: Vec<Rect> = self
+            .shortcuts
             .iter()
             .enumerate()
             .filter_map(|(index, shortcut)| {
@@ -103,7 +98,47 @@ impl LauncherWidget {
                     bottom: top + height,
                 })
             })
-            .collect()
+            .collect();
+        if self.has_empty_slot {
+            let left = self.component.get_add_left() as i32;
+            let top = self.component.get_add_top() as i32;
+            let width = self.component.get_add_width() as i32;
+            let height = self.component.get_add_height() as i32;
+            buttons.push(Rect {
+                left,
+                top,
+                right: left + width,
+                bottom: top + height,
+            });
+        }
+        buttons
+    }
+
+    fn configured_count(&self) -> usize {
+        self.shortcuts
+            .iter()
+            .filter(|shortcut| shortcut.label.is_some())
+            .count()
+    }
+
+    pub fn is_add_button(&self, index: Option<usize>) -> bool {
+        self.has_empty_slot && index == Some(self.configured_count())
+    }
+
+    pub fn set_add_pointer(
+        &mut self,
+        hovered: bool,
+        pressed: bool,
+        desktop: &mut DesktopWidget,
+    ) -> io::Result<()> {
+        if self.component.get_add_hovered() != hovered
+            || self.component.get_add_pressed() != pressed
+        {
+            self.component.set_add_hovered(hovered);
+            self.component.set_add_pressed(pressed);
+            self.present(desktop)?;
+        }
+        Ok(())
     }
 
     pub fn create_desktop_window(
@@ -121,6 +156,10 @@ impl LauncherWidget {
     }
 
     pub fn set_editing(&self, editing: bool) {
+        if editing {
+            self.component.set_add_hovered(false);
+            self.component.set_add_pressed(false);
+        }
         self.component.set_editing(editing);
     }
 
@@ -137,11 +176,29 @@ impl LauncherWidget {
 
     pub fn hide(&mut self, desktop: &DesktopWidget, tray: &Tray) -> io::Result<()> {
         tray.stop_launcher_error();
+        self.component.set_add_hovered(false);
+        self.component.set_add_pressed(false);
         self.clear_errors();
         desktop.hide()
     }
 
     pub fn click(&mut self, button: usize, tray: &Tray) {
+        if self.is_add_button(Some(button)) {
+            let _ = tray;
+            self.component.set_add_pressed(false);
+            let open = || {
+                if let Err(error) = launcher::open_config() {
+                    eprintln!("NanoDeck: could not open the Launcher config: {error}");
+                }
+            };
+            if let Err(error) = thread::Builder::new()
+                .name("NanoDeck Launcher config".into())
+                .spawn(open)
+            {
+                eprintln!("NanoDeck: could not start the Launcher config worker: {error}");
+            }
+            return;
+        }
         let Some((slot, shortcut)) = self
             .shortcuts
             .iter()
@@ -297,9 +354,12 @@ mod tests {
         shortcuts[3].label = Some("Fourth".into());
         let mut widget = LauncherWidget::new(&platform, &shortcuts).unwrap();
         let buttons = widget.buttons();
-        assert_eq!(buttons.len(), 2);
+        assert_eq!(buttons.len(), 3);
         assert_eq!(button_at(&buttons, Point { x: 20, y: 52 }), Some(0));
         assert_eq!(button_at(&buttons, Point { x: 180, y: 104 }), Some(1));
+        assert_eq!(button_at(&buttons, Point { x: 260, y: 20 }), Some(2));
+        assert!(widget.is_add_button(Some(2)));
+        assert!(!widget.is_add_button(Some(0)));
         assert_eq!(button_at(&buttons, Point { x: 180, y: 52 }), None);
         assert_eq!(button_at(&buttons, Point { x: 20, y: 104 }), None);
         assert_eq!(button_at(&buttons, Point { x: 169, y: 52 }), None);
@@ -310,6 +370,16 @@ mod tests {
         assert!(widget.surface.draw());
         widget.set_error(3, true);
         assert!(!widget.surface.draw());
+
+        let full: [Shortcut; SHORTCUT_COUNT] = std::array::from_fn(|index| Shortcut {
+            label: Some(format!("Slot {}", index + 1)),
+            target: None,
+            icon: false,
+        });
+        let full_widget = LauncherWidget::new(&platform, &full).unwrap();
+        assert_eq!(full_widget.buttons().len(), 4);
+        assert!(!full_widget.is_add_button(Some(4)));
+        assert!(!full_widget.component.get_has_empty_slot());
     }
 
     #[test]
