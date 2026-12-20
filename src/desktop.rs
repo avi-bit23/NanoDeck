@@ -317,6 +317,22 @@ impl DesktopWidget {
             };
             self.bitmap = Bitmap::new(&size, size.width as usize * height as usize)?;
             self.size = size;
+            // SAFETY: The window belongs to this UI thread. Resize it to match the new
+            // bitmap dimensions while preserving position, z-order, and activation state.
+            unsafe {
+                if SetWindowPos(
+                    self.window,
+                    null_mut(),
+                    0,
+                    0,
+                    self.size.width,
+                    self.size.height,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                ) == 0
+                {
+                    return Err(error("SetWindowPos(resize widget height)"));
+                }
+            }
         }
         Ok(())
     }
